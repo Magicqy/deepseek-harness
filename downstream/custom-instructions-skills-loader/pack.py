@@ -99,6 +99,7 @@ def shared_peers(plugins: dict[Path, bytes], runtime: str) -> dict[str, str]:
     for dep, path in {
         "@deepseek-ai/cordis": ROOT / "vendor/cordis/package.json",
         "@deepseek-ai/cordis-plugin-include": ROOT / "vendor/include/package.json",
+        "@deepseek-ai/cordis-plugin-loader": ROOT / "vendor/loader/package.json",
         "js-yaml": ROOT / "node_modules/js-yaml/package.json",
     }.items():
         peers[dep] = manifest(path)["version"]
@@ -135,7 +136,7 @@ def make_bundle(version: str, output_dir: Path) -> Path:
     }
     files = {
         "package.json": (json.dumps(package, ensure_ascii=False, indent=2) + "\n").encode(),
-        "cordis.patch.yml": (f"- insert:\n    - id: preset-{PRESET_ID}\n      name: {NAME}\n      config:\n        projectInstructionFiles:\n          - .agents/custom-profile/INSTRUCTIONS.md\n        projectSkillDirs:\n          - .agents/custom-profile/skills\n").encode(),
+        "cordis.patch.yml": (f"- insert:\n    - id: preset-{PRESET_ID}\n      name: {NAME}\n      config:\n        pluginOverrides: {{}}\n").encode(),
         "preset.template.yml": preset_patch(),
         "lib/preset.js": (Path(__file__).with_name("preset.js")).read_bytes(),
         "lib/agent-instructions.js": instruction_code,
