@@ -1,0 +1,9 @@
+- id: agent-instructions
+  config:
+    maxBytes: 700
+    projectRootMarkers:
+      - .dsh-project
+    instructionFileCandidates: []
+    localInstructionFileCandidates: []
+    projectInstructionFiles:
+      - .ai-local/AGENTS.md

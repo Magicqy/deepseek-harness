@@ -4,7 +4,7 @@
  * @module @deepseek-ai/dsh-agent-instructions/config
  */
 
-import { relative } from 'node:path'
+import { posix, relative } from 'node:path'
 import z from '@deepseek-ai/schemastery'
 import { resolveAgentsHome, resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 
@@ -36,6 +36,12 @@ export interface Config {
    * under the same per-directory trimmed-content dedup; empty disables the overlay.
    */
   localInstructionFileCandidates?: string[]
+  /**
+   * Ordered project-root-relative files loaded after the root's local candidates,
+   * not repeated in descendant scopes. Both separators are accepted; absolute or
+   * lexically escaping paths are invalid. Empty adds no files.
+   */
+  projectInstructionFiles?: string[]
 }
 
 export const Config: z<Config> = z.object({
@@ -44,6 +50,7 @@ export const Config: z<Config> = z.object({
   maxSourceBytes: z.number().step(1).min(1).default(DEFAULT_MAX_SOURCE_BYTES),
   instructionFileCandidates: z.array(z.string()).default([...DEFAULT_INSTRUCTION_FILE_CANDIDATES]),
   localInstructionFileCandidates: z.array(z.string()).default([...DEFAULT_LOCAL_INSTRUCTION_FILE_CANDIDATES]),
+  projectInstructionFiles: z.array(z.string()).default([]),
 })
 
 /** Normalized instruction discovery configuration. */
@@ -53,6 +60,8 @@ export interface ResolvedDiscoveryConfig {
   projectRootMarkers: string[]
   instructionFileCandidates: string[]
   localInstructionFileCandidates: string[]
+  /** Normalized project-root-relative file paths with `/` separators. */
+  projectInstructionFiles: string[]
 }
 
 /** Normalized configuration used by discovery and reconciliation. */
@@ -66,20 +75,28 @@ export interface ResolvedConfig extends ResolvedDiscoveryConfig {
  * @param config - normalized plugin configuration.
  * @param cwd - absolute session working directory.
  * @param projectRoot - project root selected for the current baseline.
+ * @param originalCwd - immutable session directory or deployment fallback.
  * @returns stable serialized identity for compatibility checks on resume.
  */
 export function workspaceBaselineIdentity(
   config: ResolvedConfig,
   cwd: string,
   projectRoot: string,
+  originalCwd: string,
 ): string {
   return JSON.stringify({
-    projectRoot: relative(cwd, projectRoot),
+    projectRoot: config.projectInstructionFiles.length === 0
+      ? relative(cwd, projectRoot)
+      : relative(cwd, projectRoot).replaceAll('\\', '/'),
     projectRootMarkers: config.projectRootMarkers,
     maxBytes: config.maxBytes,
     maxSourceBytes: config.maxSourceBytes,
     instructionFileCandidates: config.instructionFileCandidates,
     localInstructionFileCandidates: config.localInstructionFileCandidates,
+    ...config.projectInstructionFiles.length === 0 ? {} : {
+      projectInstructionFiles: config.projectInstructionFiles,
+      projectRootFromOriginalCwd: relative(originalCwd, projectRoot).replaceAll('\\', '/'),
+    },
   })
 }
 
@@ -97,6 +114,7 @@ export function resolveConfig(config: Config): ResolvedConfig {
       ...config.localInstructionFileCandidates === undefined
         ? {}
         : { localInstructionFileCandidates: config.localInstructionFileCandidates },
+      ...config.projectInstructionFiles === undefined ? {} : { projectInstructionFiles: config.projectInstructionFiles },
     }),
     maxBytes: config.maxBytes,
     maxSourceBytes: config.maxSourceBytes ?? DEFAULT_MAX_SOURCE_BYTES,
@@ -115,7 +133,7 @@ export function resolveConfig(config: Config): ResolvedConfig {
  * @returns normalized home, root markers, and instruction candidates.
  */
 export function resolveDiscoveryConfig(
-  config: Pick<Config, 'projectRootMarkers' | 'instructionFileCandidates' | 'localInstructionFileCandidates'>
+  config: Pick<Config, 'projectRootMarkers' | 'instructionFileCandidates' | 'localInstructionFileCandidates' | 'projectInstructionFiles'>
     & { dshHome?: string; agentsHome?: string },
 ): ResolvedDiscoveryConfig {
   return {
@@ -130,7 +148,23 @@ export function resolveDiscoveryConfig(
       config.localInstructionFileCandidates,
       DEFAULT_LOCAL_INSTRUCTION_FILE_CANDIDATES,
     ),
+    projectInstructionFiles: resolveProjectInstructionFiles(config.projectInstructionFiles ?? []),
   }
+}
+
+function resolveProjectInstructionFiles(files: readonly string[]): string[] {
+  const paths = new Set<string>()
+  for (const file of files) {
+    const path = file.replaceAll('\\', '/')
+    const normalized = posix.normalize(path)
+    if (path.startsWith('/') || path.endsWith('/') || path.includes(':') || path.includes('\u0000')
+      || normalized === '.' || normalized === '..' || normalized.startsWith('../')
+      || path.split('/').some(segment => segment !== '.' && segment !== '..' && /[. ]$/.test(segment))) {
+      throw new Error(`projectInstructionFiles requires a project-root-relative file path: ${JSON.stringify(file)}`)
+    }
+    paths.add(normalized)
+  }
+  return [...paths]
 }
 
 function resolveInstructionFileCandidates(candidates: string[] | undefined, fallback: readonly string[]): string[] {

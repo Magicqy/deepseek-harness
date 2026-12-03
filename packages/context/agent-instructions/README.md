@@ -56,6 +56,7 @@ export interface Config {
   maxSourceBytes?: number
   instructionFileCandidates?: string[]
   localInstructionFileCandidates?: string[]
+  projectInstructionFiles?: string[]
 }
 ```
 
@@ -66,6 +67,9 @@ export interface Config {
 | `projectRootMarkers` | `['.git']` | Directory names that mark the project root |
 | `instructionFileCandidates` | `['AGENTS.md', 'CLAUDE.md']` | Base file names loaded in each project directory |
 | `localInstructionFileCandidates` | `['AGENTS.local.md', 'CLAUDE.local.md']` | Local overlay file names loaded after the base files |
+| `projectInstructionFiles` | `[]` | Ordered project-root-relative file paths loaded once at the root, after the root's base and local candidates |
+
+For explicit project instructions only, set both candidate lists to `[]` and list the files in `projectInstructionFiles`, for example `['.ai-local/AGENTS.md', 'docs/project-rules.md']`. Both `/` and `\` separators are accepted; absolute paths and paths that escape the project root are invalid. Nested explicit files apply to the entire project, participate in the root candidate group's content deduplication and budget, and are not repeated as descendant candidates. User-global instructions remain independent of these three lists.
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-agent-instructions) is the exhaustive source for every accepted field and its JSDoc.
 

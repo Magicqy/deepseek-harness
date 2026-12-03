@@ -56,6 +56,7 @@ export interface Config {
   maxSourceBytes?: number
   instructionFileCandidates?: string[]
   localInstructionFileCandidates?: string[]
+  projectInstructionFiles?: string[]
 }
 ```
 
@@ -66,6 +67,9 @@ export interface Config {
 | `projectRootMarkers` | `['.git']` | 标记项目根目录的目录名 |
 | `instructionFileCandidates` | `['AGENTS.md', 'CLAUDE.md']` | 每个项目目录中加载的基础文件名 |
 | `localInstructionFileCandidates` | `['AGENTS.local.md', 'CLAUDE.local.md']` | 在基础文件之后加载的本地 overlay 文件名 |
+| `projectInstructionFiles` | `[]` | 相对于项目根目录的有序文件路径，仅在根作用域中加载一次，位于根目录的基础与本地候选之后 |
+
+若仅使用显式项目指令，将两个候选列表设为 `[]`，并在 `projectInstructionFiles` 中列出文件，例如 `['.ai-local/AGENTS.md', 'docs/project-rules.md']`。路径分隔符支持 `/` 与 `\`；绝对路径和越过项目根目录的路径无效。嵌套显式文件适用于整个项目，参与根候选组的内容去重与预算，不会作为后代候选重复加载。用户全局指令不受这三个列表影响。
 
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-agent-instructions)是每个受支持字段及其 JSDoc 的穷尽式真源。
 

@@ -43,17 +43,22 @@ The catalog and the body have separate lifecycles: discovery parses frontmatter 
 
 ### Roots and priority
 
-Default roots are scanned in this provider's rank order:
+Roots are scanned in this provider's rank order (lowest rank wins; within each configured list, earlier entries win):
 
 | Rank | Source | Path |
 |---|---|---|
 | 100 | `project-dsh` | `<projectRoot>/.dsh/skills` |
 | 200 | `project-agents` | `<projectRoot>/.agents/skills` |
-| 300 | `custom` | `Config.customSkillDirs` |
+| 225 | `project-custom` | `Config.projectSkillDirs`, relative to `<projectRoot>` |
+| 300 | `custom` | `Config.customSkillDirs`, relative to the host process cwd when not absolute |
 | 400 | `user-dsh` | `<dshHome>/skills` |
 | 500 | `user-agents` | `<agentsHome>/skills` |
 
-The project root is the nearest ancestor containing `.git`; without one, the current cwd is used. The user DSH root skips its `.system` child. `includeDefaultRoots: false` omits the project and user rows plus the `$DSH_BUNDLED_SKILL_DIR` default so an isolated provider sees only its own configured roots; `bundledSkillDir` adds a bundled root at rank 600.
+The project root is resolved for each lookup from the nearest ancestor containing `.git`; without one, the supplied cwd is used. Lookups without a cwd omit all project roots. The user DSH root skips its `.system` child. Project custom roots rank above runtime skills (rank 250) and host custom roots (rank 300).
+
+`projectSkillDirs` is independent of the default-root switches. Each entry must be a non-empty relative path that stays within the project root after lexical normalization, accepting either slash style on every platform. Plugin loading rejects absolute or escaping paths, NUL characters, colons (including drive prefixes), and segments ending in a dot or space other than `.` and `..`. This validation is not a symlink confinement policy: discovery retains its normal symlink handling.
+
+`includeProjectDefaults` and `includeUserDefaults` independently select the two sets of default roots. Each inherits `includeDefaultRoots` if omitted. The environment fallback `$DSH_BUNDLED_SKILL_DIR` still depends only on `includeDefaultRoots`, even when both individual switches are set. An explicit `bundledSkillDir` adds a bundled root at rank 600 regardless of the switches.
 
 ### Mount and configure
 
@@ -67,10 +72,13 @@ Load the plugin alongside the skill registry; it requires `ctx.skills`.
 | Field | Default | Meaning |
 |---|---|---|
 | `providerName` | `filesystem` | Unique provider name registered on `ctx.skills` |
-| `includeDefaultRoots` | `true` | Include project and user roots around `customSkillDirs` |
+| `includeDefaultRoots` | `true` | Fallback for both independent default switches; enable environment bundled fallback |
+| `includeProjectDefaults` | `includeDefaultRoots` | Include the two default project roots |
+| `includeUserDefaults` | `includeDefaultRoots` | Include the two default user roots |
+| `projectSkillDirs` | `[]` | Additional project-relative skill roots |
 | `dshHome` | `$DSH_HOME` or `~/.dsh` | Harness config root; its `skills` subdirectory is scanned |
 | `agentsHome` | `$DSH_AGENTS_HOME` or `~/.agents` | Shared agent config root scanned for compatible skills |
-| `customSkillDirs` | `[]` | Additional local skill roots, after project roots and before user roots |
+| `customSkillDirs` | `[]` | Additional host-local skill roots, resolved at plugin construction |
 | `watch` | `true` | Watch local roots and invalidate the provider when the catalog may have changed |
 | `bundledSkillDir` | — | Bundled skill root scanned at rank 600 when configured |
 

@@ -14,9 +14,12 @@ import { resolveConfig, resolveDiscoveryConfig, type ResolvedConfig, type Resolv
 import { trimmedInstructionDigest } from './digest.ts'
 import {
   AGENTS_GLOBAL_DIRECTORY,
+  candidateScopeKey,
   decodeScopeKey,
   escapeProjectDisplayPath,
   instructionCandidateGroup,
+  instructionFileDirectory,
+  isUserGlobalDirectory,
   renderAgentInstructionSet,
   scopeForDisplayPath,
   type RenderedAgentInstructions,
@@ -29,6 +32,8 @@ import {
 export interface InstructionFile {
   absolutePath: string
   displayPath: string
+  /** Logical scope override for a nested file explicitly loaded at the project root. */
+  scope?: string
 }
 
 /** An instruction file whose UTF-8 content was read successfully. */
@@ -66,6 +71,7 @@ interface DiscoverOptions {
   projectRootMarkers?: string[]
   instructionFileCandidates?: string[]
   localInstructionFileCandidates?: string[]
+  projectInstructionFiles?: string[]
   projectRoot?: string
   signal?: AbortSignal
 }
@@ -292,6 +298,30 @@ export function relativeDisplay(root: string, path: string): string {
   return escapeProjectDisplayPath(relative(root, path))
 }
 
+/**
+ * List candidates for one logical project scope, reserving explicit paths for the root scope.
+ * @param directory - project-root-relative scope directory, or `.` for the root.
+ * @param config - normalized discovery configuration.
+ * @returns ordered candidate paths relative to that scope directory.
+ */
+export function projectInstructionCandidates(directory: string, config: ResolvedDiscoveryConfig): string[] {
+  const regular = [...config.instructionFileCandidates, ...config.localInstructionFileCandidates]
+    .filter(candidate => !config.projectInstructionFiles.some(file => relative(file, join(directory, candidate)) === ''))
+  return directory === '.' ? [...regular, ...config.projectInstructionFiles] : regular
+}
+
+function projectInstructionFile(root: string, dir: string, candidate: string): InstructionFile {
+  const absolutePath = join(dir, candidate)
+  const displayPath = relativeDisplay(root, absolutePath)
+  if (relative(root, dir) !== '' || !candidate.includes('/')) return { absolutePath, displayPath }
+  const portableDisplay = displayPath.replaceAll('\\', '/')
+  return {
+    absolutePath,
+    displayPath: isUserGlobalDirectory(scopeForDisplayPath(portableDisplay)) ? `./${portableDisplay}` : portableDisplay,
+    scope: candidateScopeKey('.', candidate),
+  }
+}
+
 async function allExistingInstructionFiles(
   dir: string,
   root: string,
@@ -301,11 +331,11 @@ async function allExistingInstructionFiles(
 ): Promise<DiscoveredInstructionFile[]> {
   const found: DiscoveredInstructionFile[] = []
   for (const candidate of instructionFileCandidates) {
-    const path = join(dir, candidate)
-    const probe = await statFile(path, fileSystem, signal)
+    const file = projectInstructionFile(root, dir, candidate)
+    const probe = await statFile(file.absolutePath, fileSystem, signal)
     switch (probe.kind) {
       case 'present':
-        found.push({ absolutePath: path, displayPath: relativeDisplay(root, path), ...probe.info })
+        found.push({ ...file, ...probe.info })
         continue
       // A missing candidate is skipped; a transient provider failure skips only
       // that candidate so the remaining independent candidates still load.
@@ -357,10 +387,9 @@ async function discoverInstructionFiles(
   const projectRoot = options.projectRoot
     ?? await findProjectRoot(cwd, config.projectRootMarkers, fileSystem, options.signal)
   for (const dir of ancestorChain(projectRoot, cwd)) {
-    for (const candidates of [config.instructionFileCandidates, config.localInstructionFileCandidates]) {
-      for (const file of await allExistingInstructionFiles(dir, projectRoot, candidates, fileSystem, options.signal)) {
-        addFile(file)
-      }
+    const candidates = projectInstructionCandidates(relative(projectRoot, dir) || '.', config)
+    for (const file of await allExistingInstructionFiles(dir, projectRoot, candidates, fileSystem, options.signal)) {
+      addFile(file)
     }
   }
   return files
@@ -376,7 +405,9 @@ async function discoverInstructionFiles(
  * discovery cannot identify the project root.
  */
 export async function discoverBaselineInstructionFiles(options: DiscoverOptions): Promise<InstructionFile[]> {
-  return (await discoverInstructionFiles(options)).map(({ absolutePath, displayPath }) => ({ absolutePath, displayPath }))
+  return (await discoverInstructionFiles(options)).map(({ absolutePath, displayPath, scope }) => ({
+    absolutePath, displayPath, ...scope === undefined ? {} : { scope },
+  }))
 }
 
 async function* nodeTextChunks(path: string, signal?: AbortSignal): AsyncIterable<string> {
@@ -431,7 +462,7 @@ export function dedupInstructionFilesByCandidateGroup(files: LoadedInstructionFi
   const keptDigestsByGroup = new Map<string, Set<string>>()
   const kept: LoadedInstructionFile[] = []
   for (const file of files) {
-    const group = instructionCandidateGroup(scopeForDisplayPath(file.displayPath))
+    const group = instructionCandidateGroup(instructionFileDirectory(file))
     let digests = keptDigestsByGroup.get(group)
     if (digests === undefined) {
       digests = new Set()
@@ -481,6 +512,7 @@ export async function loadBaselineInstructionSet(
       loaded.push({
         absolutePath: file.absolutePath,
         displayPath: file.displayPath,
+        ...file.scope === undefined ? {} : { scope: file.scope },
         content,
         ...file.version === undefined ? {} : { version: file.version },
       })
@@ -530,12 +562,13 @@ export function scopeInstructionFile(
 ): InstructionFile {
   const { directory, candidateName } = decodeScopeKey(scope)
   const globalRoot = userGlobalRoots(resolved).find(root => root.directory === directory)
-  const dir = globalRoot?.home ?? (directory === '.' ? projectRoot : join(projectRoot, directory))
-  const absolutePath = join(dir, candidateName)
-  return {
-    absolutePath,
-    displayPath: globalRoot === undefined ? relativeDisplay(projectRoot, absolutePath) : `${globalRoot.display}/${candidateName}`,
+  if (globalRoot !== undefined) {
+    return {
+      absolutePath: join(globalRoot.home, candidateName),
+      displayPath: `${globalRoot.display}/${candidateName}`,
+    }
   }
+  return projectInstructionFile(projectRoot, join(projectRoot, directory), candidateName)
 }
 
 /**
@@ -596,6 +629,7 @@ export async function readScopeInstruction(
   return {
     absolutePath: file.absolutePath,
     displayPath: file.displayPath,
+    ...file.scope === undefined ? {} : { scope: file.scope },
     content,
     version: file.version,
   }

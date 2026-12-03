@@ -17,7 +17,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session, UserMessage } from '@deepseek-ai/dsh-session'
 import type { ToolExecution, ToolExecutionResult, ToolExecutionToken } from '@deepseek-ai/dsh-tools'
 import { Config, resolveConfig, workspaceBaselineIdentity, type ResolvedConfig } from './config.ts'
-import { findProjectRoot, loadBaselineInstructionSet } from './files.ts'
+import { findProjectRoot, loadBaselineInstructionSet, projectInstructionCandidates } from './files.ts'
 import { trimmedInstructionDigest } from './digest.ts'
 import {
   applyInstructionVersionUpdates,
@@ -25,10 +25,11 @@ import {
   name,
   reconcileInstructionContext,
   agentInstructionsMessage,
+  visibleInstructionChanges,
   type InstructionVersionCache,
   type AgentInstructionSource,
 } from './state.ts'
-import { instructionCandidateGroup, instructionScopeKey, scopeForDisplayPath, type AgentInstructionChange } from './render.ts'
+import { decodeScopeKey, instructionCandidateGroup, instructionFileDirectory, instructionFileScopeKey, isUserGlobalDirectory, type AgentInstructionChange } from './render.ts'
 
 export { Config, name }
 /** Services required by workspace instruction projection. */
@@ -125,7 +126,9 @@ export function apply(ctx: Context, config: Config): void {
     const authorityMessages = [...claimed]
     const cwd = await ctx.workingDirectory.ensure(agent, signal)
     const projectRoot = await findProjectRoot(cwd, resolved.projectRootMarkers, fileSystem, signal)
-    const identity = workspaceBaselineIdentity(resolved, cwd, projectRoot)
+    const identity = workspaceBaselineIdentity(
+      resolved, cwd, projectRoot, agent.session.header.cwd ?? ctx.workingDirectory.defaultDirectory,
+    )
     if (touchedPaths.length === 0 && pending.length > 0
       && baselinePreparations.get(agent.session)?.identity === identity) return pending[0]
     const visibleBaseline = visibleBaselineSource(agent, authorityMessages)
@@ -147,6 +150,7 @@ export function apply(ctx: Context, config: Config): void {
         maxSourceBytes: resolved.maxSourceBytes,
         instructionFileCandidates: resolved.instructionFileCandidates,
         localInstructionFileCandidates: resolved.localInstructionFileCandidates,
+        projectInstructionFiles: resolved.projectInstructionFiles,
         projectRoot,
         replacePreviousBaseline,
         signal,
@@ -155,7 +159,7 @@ export function apply(ctx: Context, config: Config): void {
       const observedBaseline = baselineInstructionState(instructions?.observed ?? [])
       const includedDigestsByGroup = new Map<string, Set<string>>()
       for (const file of instructions?.included ?? []) {
-        const group = instructionCandidateGroup(scopeForDisplayPath(file.displayPath))
+        const group = instructionCandidateGroup(instructionFileDirectory(file))
         const digests = includedDigestsByGroup.get(group) ?? new Set<string>()
         digests.add(trimmedInstructionDigest(file.content))
         includedDigestsByGroup.set(group, digests)
@@ -165,13 +169,14 @@ export function apply(ctx: Context, config: Config): void {
       const excludedScopes = new Set(observedBaseline.changes.keys())
       for (const scope of baseline.changes.keys()) excludedScopes.delete(scope)
       for (const file of instructions?.deduped ?? []) {
-        const group = instructionCandidateGroup(scopeForDisplayPath(file.displayPath))
+        const group = instructionCandidateGroup(instructionFileDirectory(file))
         if (includedDigestsByGroup.get(group)?.has(trimmedInstructionDigest(file.content))) {
-          excludedScopes.delete(instructionScopeKey(file.displayPath))
+          excludedScopes.delete(instructionFileScopeKey(file))
         }
       }
       excludedBaselineScopes = excludedScopes
       nextPreparation = { identity, excludedScopes }
+      if (replacePreviousBaseline) instructionVersions.delete(agent.session)
       let versionStates = instructionVersions.get(agent.session)
       if (versionStates === undefined && baseline.versions.size > 0) {
         versionStates = new Map()
@@ -183,11 +188,16 @@ export function apply(ctx: Context, config: Config): void {
         content.push(...baselineContent)
         const replacementScopes = new Set(baseline.changes.keys())
         const replacementRemovals = replacePreviousBaseline
-          ? visibleBaseline.changes.flatMap(change => (
-            change.action === 'remove' || replacementScopes.has(change.scope)
-              ? []
-              : [{ action: 'remove' as const, scope: change.scope, path: change.path }]
-          ))
+          ? [...visibleInstructionChanges(agent, authorityMessages).values()].flatMap((change) => {
+            if (change.action === 'remove' || replacementScopes.has(change.scope)) return []
+            const { directory, candidateName } = decodeScopeKey(change.scope)
+            const retiredCandidate = !isUserGlobalDirectory(directory)
+              && !projectInstructionCandidates(directory, resolved).includes(candidateName)
+            const priorBaselineScope = visibleBaseline.changes.some(previous => previous.scope === change.scope)
+            return priorBaselineScope || directory === '.' || retiredCandidate
+              ? [{ action: 'remove' as const, scope: change.scope, path: change.path }]
+              : []
+          })
           : []
         const baselineChanges = [...replacementRemovals, ...baseline.changes.values()]
         changes.push(...baselineChanges)

@@ -47,7 +47,7 @@ import {
   reconcileInstructionContext,
   type InstructionVersionCache,
 } from '../src/state.ts'
-import { resolveConfig } from '../src/config.ts'
+import { resolveConfig, workspaceBaselineIdentity } from '../src/config.ts'
 import {
   AGENTS_GLOBAL_DIRECTORY,
   candidateScopeKey,
@@ -424,6 +424,192 @@ function expectNoDerivedMessages(agent: Agent): void {
   expect(agent.session.deriveMessages()).toEqual([])
   expect(composedPrefixes.get(agent) ?? []).toEqual([])
 }
+
+describe('explicit project instruction files', () => {
+  it('normalizes paths and preserves the legacy identity with an empty list', () => {
+    const root = resolve('repo')
+    const cwd = join(root, 'src')
+    const config = resolveConfig({ maxBytes: 65536 })
+    expect(workspaceBaselineIdentity(config, cwd, root, cwd)).toBe(JSON.stringify({
+      projectRoot: relative(cwd, root),
+      projectRootMarkers: ['.git'],
+      maxBytes: 65536,
+      maxSourceBytes: 1048576,
+      instructionFileCandidates: ['AGENTS.md', 'CLAUDE.md'],
+      localInstructionFileCandidates: ['AGENTS.local.md', 'CLAUDE.local.md'],
+    }))
+    const explicit = resolveConfig({
+      maxBytes: 65536,
+      projectInstructionFiles: ['.\\.rules\\policy.md', '.rules//policy.md', 'folder/../RULES.md'],
+    })
+    expect(explicit.projectInstructionFiles).toEqual(['.rules/policy.md', 'RULES.md'])
+    expect(workspaceBaselineIdentity(explicit, cwd, root, cwd))
+      .not.toBe(workspaceBaselineIdentity(explicit, join(root, 'other', 'src'), join(root, 'other'), cwd))
+  })
+
+  it.each(['', '.', '..', '../rules.md', 'folder/../../rules.md', '/rules.md', '\\rules.md', 'C:\\rules.md', 'C:rules.md', '\\\\server\\share\\rules.md', 'dir/.. /rules.md', 'dir/', 'bad\u0000name'])('rejects a nonportable or escaping path %j', (path) => {
+    expect(() => resolveConfig({ maxBytes: 65536, projectInstructionFiles: [path] }))
+      .toThrow('projectInstructionFiles requires a project-root-relative file path')
+  })
+
+  it('loads explicit files once after root candidates even if their physical directory is in the cwd chain', async () => {
+    const root = await tempRepo()
+    const home = await tempRepo()
+    try {
+      await mkdir(join(root, '.git'), { recursive: true })
+      await write(join(home, 'AGENTS.md'), 'global rule')
+      await write(join(root, 'AGENTS.md'), 'root rule')
+      await write(join(root, 'AGENTS.local.md'), 'local rule')
+      await write(join(root, 'rules/AGENTS.md'), 'explicit rule')
+      await write(join(root, 'rules/COPY.md'), ' explicit rule ')
+      await write(join(root, 'rules/CLAUDE.md'), 'nested rule')
+      await write(join(root, 'rules/CLAUDE.local.md'), 'nested local rule')
+      const options = {
+        cwd: join(root, 'rules'), dshHome: home, maxBytes: 65536,
+        projectInstructionFiles: ['rules\\AGENTS.md', 'rules/COPY.md'],
+      }
+      const discovered = await discoverBaselineInstructionFiles(options)
+      expect(discovered.map(file => file.absolutePath)).toEqual([
+        join(home, 'AGENTS.md'), join(root, 'AGENTS.md'), join(root, 'AGENTS.local.md'),
+        join(root, 'rules/AGENTS.md'), join(root, 'rules/COPY.md'),
+        join(root, 'rules/CLAUDE.md'), join(root, 'rules/CLAUDE.local.md'),
+      ])
+      expect(discovered[3]?.scope).toBe(sk('.', 'rules/AGENTS.md'))
+      const rendered = await loadBaselineInstructions(options)
+      expect(rendered?.text.match(/explicit rule/g)).toHaveLength(1)
+      expect(rendered?.text).not.toContain('COPY.md')
+      expect(rendered?.text).toContain('nested rule')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
+  it('tombstones both baseline and later explicit files when the list is removed on resume', async () => {
+    const root = await tempRepo()
+    const home = await tempRepo()
+    const originalCtx = new Context()
+    const resumedCtx = new Context()
+    const emptyCandidates = { maxBytes: 65536, instructionFileCandidates: [], localInstructionFileCandidates: [] }
+    try {
+      await mkdir(join(root, '.git'), { recursive: true })
+      await write(join(root, 'rules/BASE.md'), 'baseline explicit rule')
+      pinHarnessHome(home)
+      await mountAgentInstructions(originalCtx, { ...emptyCandidates, projectInstructionFiles: ['rules/BASE.md', 'rules/LATER.md'] })
+      const original = await stubAgent(root)
+      await composeBaselinePrefix(originalCtx, original)
+      await write(join(root, 'rules/LATER.md'), 'later explicit rule')
+      await appendAdditionalContexts(originalCtx, original)
+
+      await mountAgentInstructions(resumedCtx, emptyCandidates)
+      const resumed = await stubAgent(root, original.session.snapshotEvents())
+      await composeBaselinePrefix(resumedCtx, resumed)
+      const replacement = baselineEvents(resumed).at(-1)
+      expect(replacement?.type === 'user/message' && replacement.data.source).toMatchObject({
+        changes: [
+          { action: 'remove', scope: sk('.', 'rules/BASE.md'), path: 'rules/BASE.md' },
+          { action: 'remove', scope: sk('.', 'rules/LATER.md'), path: 'rules/LATER.md' },
+        ],
+      })
+      expect(replacement?.type === 'user/message' ? blocksText(replacement.data.content) : '')
+        .toContain('No workspace instructions are currently active.')
+      await syncAgentInstructions(resumedCtx, resumed)
+      expect(resumed.inbox.nextStep).toEqual([])
+    } finally {
+      await originalCtx.fiber.dispose()
+      await resumedCtx.fiber.dispose()
+      vi.unstubAllEnvs()
+      await rm(root, { recursive: true, force: true })
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
+  it('loads only explicit project files through Loader and refreshes them by root scope', async () => {
+    const root = await tempRepo()
+    const home = await tempRepo()
+    const ctx = new Context()
+    try {
+      await mkdir(join(root, '.git'), { recursive: true })
+      await write(join(home, 'AGENTS.md'), 'global rule')
+      await write(join(root, 'AGENTS.md'), 'ignored default')
+      await write(join(root, 'rules/AGENTS.local.md'), 'ignored local')
+      await write(join(root, 'rules/POLICY.md'), 'old explicit rule')
+      await write(join(root, 'rules/trigger.txt'), 'trigger')
+      pinHarnessHome(home)
+      await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
+      await ctx.plugin(ToolFs)
+      await ctx.plugin(Loader)
+      ctx.loader.builtins['project-instructions-test'] = AgentInstructions
+      await ctx.loader.create({
+        name: 'cordis:project-instructions-test',
+        config: {
+          maxBytes: 65536,
+          instructionFileCandidates: [], localInstructionFileCandidates: [],
+          projectInstructionFiles: ['rules\\POLICY.md'],
+        },
+      })
+      await ctx.loader.await()
+      const driver = await mountAgentLoopTestHarness(ctx)
+      const agent = await driver.create(SessionId('explicit-project-loader'), {}, { cwd: join(root, 'rules') })
+      const scope = sk('.', 'rules/POLICY.md')
+      const path = 'rules/POLICY.md'
+      await composeBaselinePrefix(ctx, agent)
+      expect(derivedText(agent)).toContain('global rule')
+      expect(derivedText(agent)).toContain('old explicit rule')
+      expect(derivedText(agent)).not.toContain('ignored')
+      const baseline = baselineEvents(agent)[0]
+      expect(baseline?.type === 'user/message' && baseline.data.source).toMatchObject({
+        changes: [expect.anything(), { action: 'set', scope, path }],
+      })
+
+      await write(join(root, path), 'updated explicit rule with more detail')
+      await executeToolFixture(ctx, {
+        signal: testToolSignal, callId: ToolCallId('explicit-update'), name: 'read', arguments: { file_path: 'trigger.txt' }, agent,
+      })
+      const update = await syncedAgentInstructions(ctx, agent)
+      expect(update.source).toMatchObject({ changes: [{ action: 'replace', scope, path }] })
+      expect(blocksText(update.content)).toContain('updated explicit rule with more detail')
+      await appendAdditionalContexts(ctx, agent)
+
+      await rm(join(root, path))
+      await executeToolFixture(ctx, {
+        signal: testToolSignal, callId: ToolCallId('explicit-remove'), name: 'read', arguments: { file_path: 'trigger.txt' }, agent,
+      })
+      expect((await syncedAgentInstructions(ctx, agent)).source).toMatchObject({ changes: [{ action: 'remove', scope, path }] })
+      await appendAdditionalContexts(ctx, agent)
+
+      await write(join(root, path), 'restored explicit rule')
+      await executeToolFixture(ctx, {
+        signal: testToolSignal, callId: ToolCallId('explicit-restore'), name: 'read', arguments: { file_path: 'trigger.txt' }, agent,
+      })
+      const restored = await syncedAgentInstructions(ctx, agent)
+      expect(restored.source).toMatchObject({ changes: [{ action: 'set', scope, path }] })
+      expect(blocksText(restored.content)).toContain('These instructions apply to work under `.`.')
+      await appendAdditionalContexts(ctx, agent)
+
+      const other = join(root, 'other-project')
+      await mkdir(join(other, '.git'), { recursive: true })
+      await write(join(other, path), 'other project rule')
+      await ctx.workingDirectory.set(agent, join(other, 'rules'))
+      await composeBaselinePrefix(ctx, agent)
+      const baselines = baselineEvents(agent)
+      expect(baselines).toHaveLength(2)
+      const replacement = baselines.at(-1)
+      expect(replacement?.type === 'user/message' && replacement.data.source).toMatchObject({
+        changes: [expect.anything(), { action: 'set', scope, path }],
+      })
+      const replacementText = replacement?.type === 'user/message' ? blocksText(replacement.data.content) : ''
+      expect(replacementText).toContain('replaces all earlier workspace instruction baselines')
+      expect(replacementText).toContain('other project rule')
+      expect(replacementText).not.toContain('restored explicit rule')
+    } finally {
+      await ctx.fiber.dispose()
+      vi.unstubAllEnvs()
+      await rm(root, { recursive: true, force: true })
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+})
 
 describe('workspace context instruction discovery', () => {
   it('treats ENOTDIR while probing a host candidate as confirmed absence', async () => {

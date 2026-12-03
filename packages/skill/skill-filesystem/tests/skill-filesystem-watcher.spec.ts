@@ -170,6 +170,41 @@ describe('skill-filesystem watcher failures', () => {
     }
   })
 
+  it('retains custom project roots per repository and evicts their watchers at the project cap', async () => {
+    const first = await tempDir('skill-watch-custom-first')
+    const second = await tempDir('skill-watch-custom-second')
+    await mkdir(join(first, '.git'), { recursive: true })
+    await mkdir(join(second, '.git'), { recursive: true })
+    await writeSkill(join(first, 'skills'), 'first-skill')
+    await writeSkill(join(second, 'skills'), 'second-skill')
+    const ctx = new Context()
+    await ctx.plugin(SkillRegistry)
+    const fiber = await ctx.plugin(SkillFileSystem, {
+      includeDefaultRoots: false,
+      projectSkillDirs: ['skills'],
+      watchMaxProjects: 1,
+    })
+    try {
+      expect(await ctx.skills.list()).toEqual([])
+      expect(watcherHarness.watchers).toHaveLength(0)
+      expect((await ctx.skills.list({ cwd: join(first, 'src') })).map(skill => skill.name)).toEqual(['first-skill'])
+      expect(watcherHarness.watchers).toHaveLength(1)
+      expect(watcherHarness.watchers[0]?.path).toBe(await realpath(join(first, 'skills')))
+
+      expect((await ctx.skills.list({ cwd: second })).map(skill => skill.name)).toEqual(['second-skill'])
+      expect(watcherHarness.watchers[0]?.closeCalls).toBe(1)
+      expect(watcherHarness.watchers[1]?.path).toBe(await realpath(join(second, 'skills')))
+
+      await writeSkill(join(first, 'skills'), 'another-first-skill')
+      expect((await ctx.skills.list({ cwd: first })).map(skill => skill.name)).toEqual(['another-first-skill', 'first-skill'])
+      expect(watcherHarness.watchers[1]?.closeCalls).toBe(1)
+      expect(watcherHarness.watchers[2]?.path).toBe(await realpath(join(first, 'skills')))
+    } finally {
+      await fiber.dispose()
+    }
+    expect(watcherHarness.watchers.map(watcher => watcher.closeCalls)).toEqual([1, 1, 1])
+  })
+
   it('ignores missing-path probes until the observed path actually changes', async () => {
     const home = await tempDir('skill-watch-missing-stable')
     const ctx = new Context()

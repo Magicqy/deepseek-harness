@@ -11,7 +11,7 @@
 
 import { access, lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { unwatchFile, watchFile, type Stats } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import chokidar from 'chokidar'
 import z from '@deepseek-ai/schemastery'
@@ -34,6 +34,7 @@ import {
 
 const PROJECT_DSH_RANK = 100
 const PROJECT_AGENTS_RANK = 200
+const PROJECT_CUSTOM_RANK = 225
 const CUSTOM_RANK = 300
 const USER_DSH_RANK = 400
 const USER_AGENTS_RANK = 500
@@ -48,13 +49,25 @@ export const inject = ['skills']
 export interface Config {
   /** Unique provider name. Defaults to `filesystem`. */
   providerName?: string
-  /** Whether project and user roots are included around custom roots. */
+  /** Default for the project and user root switches; also gates the environment bundled root. Defaults to true. */
   includeDefaultRoots?: boolean
+  /** Include `.dsh/skills` and `.agents/skills` under the lookup's project root. Defaults to `includeDefaultRoots`. */
+  includeProjectDefaults?: boolean
+  /** Include the DSH and agents home skill roots. Defaults to `includeDefaultRoots`. */
+  includeUserDefaults?: boolean
+  /**
+   * Additional project-relative roots in configured order, independent of the default switches.
+   * Absolute, escaping or Windows-aliased paths are rejected.
+   */
+  projectSkillDirs?: string[]
   /** DeepSeek Harness config root. Defaults to `$DSH_HOME` or `~/.dsh`. */
   dshHome?: string
   /** Shared agent config root. Defaults to `$DSH_AGENTS_HOME` or `~/.agents`. */
   agentsHome?: string
-  /** Additional skill roots scanned after project roots and before user roots. */
+  /**
+   * Additional host-local skill roots scanned after project roots and before user roots;
+   * relative paths resolve at provider construction.
+   */
   customSkillDirs?: string[]
   /** Whether host-local skill roots are watched for catalog changes. */
   watch?: boolean
@@ -68,13 +81,16 @@ export interface Config {
   watchMaxProjects?: number
   /** Whether watched symbolic links follow their target files. */
   watchFollowSymlinks?: boolean
-  /** Bundled skill root; defaults to `$DSH_BUNDLED_SKILL_DIR` when default roots are included, otherwise mounts none. */
+  /** Bundled skill root; defaults to `$DSH_BUNDLED_SKILL_DIR` only when `includeDefaultRoots` is true. */
   bundledSkillDir?: string
 }
 
 export const Config: Schema<Config> = z.object({
   providerName: z.string().min(1).default('filesystem'),
   includeDefaultRoots: z.boolean().default(true),
+  includeProjectDefaults: z.boolean(),
+  includeUserDefaults: z.boolean(),
+  projectSkillDirs: z.array(z.string()).default([]),
   dshHome: z.string(),
   agentsHome: z.string(),
   customSkillDirs: z.array(z.string()).default([]),
@@ -148,7 +164,9 @@ export function apply(ctx: Context, config: Config = {}): void {
 /** Provider that maps local project/user skill roots into `ctx.skills`. */
 export class FileSystemSkillProvider implements SkillProvider {
   readonly name: string
-  private readonly includeDefaultRoots: boolean
+  private readonly includeProjectDefaults: boolean
+  private readonly includeUserDefaults: boolean
+  private readonly projectSkillDirs: string[]
   private readonly dshHome: string
   private readonly agentsHome: string
   private readonly customSkillDirs: string[]
@@ -162,7 +180,10 @@ export class FileSystemSkillProvider implements SkillProvider {
     config: Config = {},
   ) {
     this.name = config.providerName ?? 'filesystem'
-    this.includeDefaultRoots = config.includeDefaultRoots ?? true
+    const includeDefaultRoots = config.includeDefaultRoots ?? true
+    this.includeProjectDefaults = config.includeProjectDefaults ?? includeDefaultRoots
+    this.includeUserDefaults = config.includeUserDefaults ?? includeDefaultRoots
+    this.projectSkillDirs = (config.projectSkillDirs ?? []).map(validateProjectSkillDir)
     this.dshHome = resolveDshHome(config.dshHome)
     this.agentsHome = resolveAgentsHome(config.agentsHome)
     this.customSkillDirs = (config.customSkillDirs ?? []).map(root => resolve(root))
@@ -172,7 +193,7 @@ export class FileSystemSkillProvider implements SkillProvider {
     // must see only its explicit roots, or every such provider would
     // re-discover the app's bundled skills under its own provider name.
     const bundledSkillDir = config.bundledSkillDir
-      ?? (this.includeDefaultRoots ? process.env.DSH_BUNDLED_SKILL_DIR : undefined)
+      ?? (includeDefaultRoots ? process.env.DSH_BUNDLED_SKILL_DIR : undefined)
     this.bundledSkillDir = bundledSkillDir === undefined ? undefined : resolve(bundledSkillDir)
   }
 
@@ -250,15 +271,20 @@ export class FileSystemSkillProvider implements SkillProvider {
 
   private async roots(cwd: string | undefined): Promise<SkillRoot[]> {
     const roots: SkillRoot[] = []
-    if (this.includeDefaultRoots && cwd !== undefined) {
+    if (cwd !== undefined && (this.includeProjectDefaults || this.projectSkillDirs.length > 0)) {
       const projectRoot = await findProjectRoot(resolve(cwd), optionalFileSystem(this.ctx))
-      roots.push(
-        { path: join(projectRoot, '.dsh/skills'), source: 'project-dsh', rank: PROJECT_DSH_RANK, projectRoot },
-        { path: join(projectRoot, '.agents/skills'), source: 'project-agents', rank: PROJECT_AGENTS_RANK, projectRoot },
-      )
+      if (this.includeProjectDefaults) {
+        roots.push(
+          { path: join(projectRoot, '.dsh/skills'), source: 'project-dsh', rank: PROJECT_DSH_RANK, projectRoot },
+          { path: join(projectRoot, '.agents/skills'), source: 'project-agents', rank: PROJECT_AGENTS_RANK, projectRoot },
+        )
+      }
+      roots.push(...this.projectSkillDirs.map(dir => ({
+        path: resolve(projectRoot, dir), source: 'project-custom', rank: PROJECT_CUSTOM_RANK, projectRoot,
+      })))
     }
     roots.push(...this.customSkillDirs.map(path => ({ path, source: 'custom' as const, rank: CUSTOM_RANK })))
-    if (this.includeDefaultRoots) {
+    if (this.includeUserDefaults) {
       roots.push(
         { path: join(this.dshHome, 'skills'), source: 'user-dsh', rank: USER_DSH_RANK, skipSystem: true },
         { path: join(this.agentsHome, 'skills'), source: 'user-agents', rank: USER_AGENTS_RANK },
@@ -621,6 +647,18 @@ async function settleWatcherOpening(opening: Promise<void> | undefined): Promise
   } catch {
     // Watch startup already logged the underlying failure; teardown only contains it.
   }
+}
+
+function validateProjectSkillDir(path: string): string {
+  // Resolve both separator styles consistently and reject Windows path aliases.
+  const portable = path.replaceAll('\\', '/')
+  const normalized = posix.normalize(portable)
+  if (path.length === 0 || path.includes('\0') || path.includes(':') || posix.isAbsolute(portable)
+    || portable.split('/').some(segment => segment !== '.' && segment !== '..' && /[. ]$/u.test(segment))
+    || normalized === '..' || normalized.startsWith('../')) {
+    throw new TypeError(`skill-filesystem: projectSkillDirs entry ${JSON.stringify(path)} must be a non-empty relative path within the project root without Windows path aliases`)
+  }
+  return normalized
 }
 
 function resolveWatchConfig(config: Config): ResolvedWatchConfig {

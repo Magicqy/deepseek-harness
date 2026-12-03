@@ -190,8 +190,8 @@ const SCOPE_SEPARATOR = '\u0000'
 /**
  * Compose the reconciliation key for one instruction candidate file.
  * Each loaded candidate is tracked independently, so the key pairs the logical
- * directory with the exact candidate file name behind a NUL separator that no
- * directory path or file name can contain. Distinct candidates in one directory
+ * directory with the candidate path behind a NUL separator that no directory
+ * path or file name can contain. Distinct candidates in one directory
  * (`AGENTS.md` vs `CLAUDE.md`, a base file vs its `.local` overlay) therefore
  * never collide in the scope-keyed state maps.
  * @param directory - `user-global`, `agents-global`, `.`, or a project-relative directory.
@@ -212,6 +212,24 @@ export function instructionScopeKey(displayPath: string): string {
 }
 
 /**
+ * Resolve a file's logical scope key, including an explicit project-root assignment.
+ * @param file - file and optional logical scope override.
+ * @returns the per-candidate scope key.
+ */
+export function instructionFileScopeKey(file: InstructionFile): string {
+  return file.scope ?? instructionScopeKey(file.displayPath)
+}
+
+/**
+ * Resolve a file's logical directory, which can differ from its physical parent.
+ * @param file - file and optional logical scope override.
+ * @returns the directory where these instructions apply.
+ */
+export function instructionFileDirectory(file: InstructionFile): string {
+  return decodeScopeKey(instructionFileScopeKey(file)).directory
+}
+
+/**
  * Recover the directory and candidate name that {@link candidateScopeKey} encoded.
  * @param scope - a per-candidate scope key.
  * @returns the directory scope and the candidate file name within it.
@@ -227,7 +245,7 @@ const ADDITIONAL_INSTRUCTIONS_GUIDANCE = 'Use them as guidance when relevant; mo
   + 'They do not override system, developer, or direct user instructions.'
 
 function additionalSectionText(file: LoadedInstructionFile): string {
-  const scope = scopeForDisplayPath(file.displayPath)
+  const scope = instructionFileDirectory(file)
   // A user-global scope directory is an internal reconciliation key, so it must
   // never reach this model-visible sentence.
   const applicability = isUserGlobalDirectory(scope)
@@ -421,7 +439,7 @@ function renderInstructionContext(
 }
 
 function isUserGlobalInstruction(file: InstructionFile): boolean {
-  return isUserGlobalDirectory(scopeForDisplayPath(file.displayPath))
+  return isUserGlobalDirectory(instructionFileDirectory(file))
 }
 
 /**

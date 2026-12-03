@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Context } from '@deepseek-ai/cordis'
 import SkillRegistry from '@deepseek-ai/dsh-skill'
@@ -13,8 +13,8 @@ afterEach(async () => {
   for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true })
 })
 
-async function tempDir(name: string): Promise<string> {
-  const dir = await import('node:fs/promises').then(fs => fs.mkdtemp(join(tmpdir(), `dsh-${name}-`)))
+async function tempDir(name: string, base = tmpdir()): Promise<string> {
+  const dir = await import('node:fs/promises').then(fs => fs.mkdtemp(join(base, `dsh-${name}-`)))
   tempDirs.push(dir)
   return await realpath(dir)
 }
@@ -221,6 +221,109 @@ describe('FileSystemSkillProvider', () => {
     await writeSkill(join(noGit, '.dsh/skills'), 'fallback-root', 'Fallback root')
     expect((await ctx.skills.list({ cwd: noGit })).map(skill => skill.name)).toContain('fallback-root')
   })
+
+  it('resolves explicit project roots for each cwd, independently of disabled default roots', async () => {
+    const home = await tempDir('skill-project-custom-home')
+    const first = join(home, 'first')
+    const second = join(first, 'nested-repository')
+    const noGit = join(home, 'no-git')
+    const hostRoot = await tempDir('skill-host-relative', process.cwd())
+    await mkdir(join(first, '.git'), { recursive: true })
+    await mkdir(second, { recursive: true })
+    await writeFile(join(second, '.git'), 'gitdir: elsewhere\n')
+    for (const [project, description] of [[first, 'First project'], [second, 'Nearest project'], [noGit, 'Fallback cwd']] as const) {
+      await writeSkill(join(project, 'custom/skills'), 'project-only', description, `${description} body.`)
+      await writeSkill(join(project, '.dsh/skills'), 'default-only', 'Disabled default')
+    }
+    await writeSkill(join(first, 'later-skills'), 'project-only', 'Later root loses')
+    await writeSkill(hostRoot, 'host-only', 'Host-relative custom skill')
+    await writeSkill(hostRoot, 'project-only', 'Host fallback')
+    await writeSkill(join(home, '.dsh/skills'), 'user-only', 'Disabled user default')
+    const ctx = await setupLocal(home, {
+      includeDefaultRoots: false,
+      projectSkillDirs: ['.\\custom\\nested\\..\\skills', 'later-skills'],
+      customSkillDirs: [relative(process.cwd(), hostRoot)],
+    })
+    onTestFinished(() => ctx.fiber.dispose())
+
+    for (const [cwd, description] of [[join(first, 'src'), 'First project'], [join(second, 'src'), 'Nearest project'], [noGit, 'Fallback cwd'], [first, 'First project']] as const) {
+      expect(await ctx.skills.snapshot({ cwd })).toMatchObject({ complete: true, skills: [
+        { name: 'host-only', source: 'custom' },
+        { name: 'project-only', description, source: 'project-custom' },
+      ] })
+      expect((await ctx.skills.get('project-only', { cwd }))?.content).toBe(`${description} body.`)
+    }
+    expect(await ctx.skills.list()).toMatchObject([
+      { name: 'host-only', source: 'custom' },
+      { name: 'project-only', description: 'Host fallback', source: 'custom' },
+    ])
+  })
+
+  it('ranks project custom roots below project defaults and above runtime and host custom roots', async () => {
+    const home = await tempDir('skill-project-custom-rank')
+    const project = join(home, 'repo')
+    const custom = join(home, 'custom')
+    await mkdir(join(project, '.git'), { recursive: true })
+    await writeSkill(join(project, '.agents/skills'), 'default-wins', 'Project default')
+    await writeSkill(join(project, 'one'), 'default-wins', 'Project custom loses')
+    await writeSkill(join(project, 'one'), 'custom-wins', 'First configured project custom')
+    await writeSkill(join(project, 'two'), 'custom-wins', 'Second configured project custom')
+    await writeSkill(custom, 'custom-wins', 'Host custom loses')
+    const ctx = await setupLocal(home, {
+      projectSkillDirs: ['one', 'two', 'one'],
+      customSkillDirs: [custom], bundledSkillDir: join(home, 'empty-bundled'),
+    })
+    onTestFinished(() => ctx.fiber.dispose())
+    ctx.skills.register({ name: 'custom-wins', description: 'Runtime loses', content: 'Runtime body.', source: 'runtime' })
+
+    expect(await ctx.skills.list({ cwd: project })).toMatchObject([
+      { name: 'custom-wins', description: 'First configured project custom', source: 'project-custom' },
+      { name: 'default-wins', description: 'Project default', source: 'project-agents' },
+    ])
+  })
+
+  it.each([
+    { config: {}, project: true, user: true },
+    { config: { includeDefaultRoots: false }, project: false, user: false },
+    { config: { includeProjectDefaults: false }, project: false, user: true },
+    { config: { includeUserDefaults: false }, project: true, user: false },
+    { config: { includeDefaultRoots: false, includeProjectDefaults: true }, project: true, user: false },
+    { config: { includeDefaultRoots: false, includeUserDefaults: true }, project: false, user: true },
+    { config: { includeDefaultRoots: false, includeProjectDefaults: true, includeUserDefaults: true }, project: true, user: true },
+  ])('resolves project and user default switches: $config', async ({ config, project: includeProject, user: includeUser }) => {
+    const home = await tempDir('skill-default-switches')
+    const project = join(home, 'project')
+    await mkdir(join(project, '.git'), { recursive: true })
+    await writeSkill(join(project, '.dsh/skills'), 'project-dsh', 'Project DSH')
+    await writeSkill(join(project, '.agents/skills'), 'project-agents', 'Project agents')
+    await writeSkill(join(project, 'skills'), 'project-custom', 'Project custom')
+    await writeSkill(join(home, '.dsh/skills'), 'user-dsh', 'User DSH')
+    await writeSkill(join(home, '.agents/skills'), 'user-agents', 'User agents')
+    await writeSkill(join(home, 'bundled'), 'bundled', 'Bundled')
+    const ctx = await setupLocal(home, { ...config, projectSkillDirs: ['skills'], bundledSkillDir: join(home, 'bundled') })
+    onTestFinished(() => ctx.fiber.dispose())
+
+    expect((await ctx.skills.list({ cwd: project })).map(skill => skill.name)).toEqual([
+      'bundled',
+      ...(includeProject ? ['project-agents'] : []),
+      'project-custom',
+      ...(includeProject ? ['project-dsh'] : []),
+      ...(includeUser ? ['user-agents', 'user-dsh'] : []),
+    ])
+  })
+
+  it.each([
+    '', '\0', '/absolute', 'C:\\absolute', 'C:relative', '\\rooted', '\\\\server\\share',
+    '..', '../outside', 'nested/../../outside', '..\\outside', 'nested\\..\\..\\outside',
+    'nested/drive:alias', 'nested/.. /outside', 'nested/.../outside', 'nested/skills.',
+  ])(
+    'rejects invalid project root %j during plugin load', async (path) => {
+      const ctx = new Context()
+      onTestFinished(() => ctx.fiber.dispose())
+      await ctx.plugin(SkillRegistry)
+      await expect(ctx.plugin(SkillFileSystem, { includeDefaultRoots: false, projectSkillDirs: [path] })).rejects.toThrow('projectSkillDirs')
+    },
+  )
 
   it('lets project skills override runtime while runtime overrides custom and user skills', async () => {
     const home = await tempDir('skill-runtime-priority')
@@ -483,6 +586,7 @@ describe('FileSystemSkillProvider', () => {
       Buffer.from('\n'),
     ]))
     await writeSkill(join(project, '.agents/skills'), 'backend-root', 'Backend root skill')
+    await writeSkill(join(project, 'configured/skills'), 'backend-custom', 'Backend custom root skill')
 
     const ctx = new Context()
     await ctx.plugin(TestFileSystem)
@@ -497,9 +601,10 @@ describe('FileSystemSkillProvider', () => {
       size: 0,
     })
     await ctx.plugin(SkillRegistry)
-    await ctx.plugin(SkillFileSystem, { dshHome: join(home, '.dsh'), agentsHome: join(home, '.agents'), watch: false })
+    await ctx.plugin(SkillFileSystem, { dshHome: join(home, '.dsh'), agentsHome: join(home, '.agents'), watch: false, projectSkillDirs: ['configured/skills'] })
 
     expect((await ctx.skills.list({ cwd: nestedCwd })).map(skill => [skill.name, skill.source])).toEqual([
+      ['backend-custom', 'project-custom'],
       ['backend-root', 'project-agents'],
       ['text-skill', 'user-dsh'],
     ])
@@ -809,6 +914,32 @@ describe('FileSystemSkillProvider', () => {
 
   })
 
+  it('watches a missing custom project root and refreshes its skill catalog', { timeout: 20000 }, async () => {
+    const home = await tempDir('skill-watch-project-custom')
+    const project = join(home, 'project')
+    const root = join(project, 'configured/skills')
+    await mkdir(join(project, '.git'), { recursive: true })
+    const ctx = await setupLocal(home, {
+      includeDefaultRoots: false,
+      projectSkillDirs: ['configured/skills'],
+      watch: true,
+      watchStabilityThresholdMs: 20,
+      watchPollIntervalMs: 10,
+    })
+    try {
+      const list = () => ctx.skills.list({ cwd: project })
+      expect(await list()).toEqual([])
+      await writeSkill(root, 'watched-project-skill', 'Initial')
+      expect(await waitFor(list, skills => skills.some(skill => skill.name === 'watched-project-skill')))
+        .toMatchObject([{ name: 'watched-project-skill', description: 'Initial', source: 'project-custom' }])
+      await writeSkill(root, 'watched-project-skill', 'Updated')
+      expect(await waitFor(list, skills => skills[0]?.description === 'Updated'))
+        .toMatchObject([{ name: 'watched-project-skill', description: 'Updated' }])
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('uses fs/observed as a synchronous first-party invalidation path without a watcher', async () => {
     const home = await tempDir('skill-observed-home')
     const root = join(home, '.agents/skills')
@@ -992,6 +1123,13 @@ describe('FileSystemSkillProvider', () => {
       })
       expect((await isolated.skills.list()).map(skill => skill.name)).toEqual(['custom-isolated-skill'])
       await isolated.fiber.dispose()
+
+      const noDefaults = await setupLocal(envHome, { includeProjectDefaults: false, includeUserDefaults: false })
+      onTestFinished(() => noDefaults.fiber.dispose())
+      expect((await noDefaults.skills.list()).map(skill => skill.name)).toEqual(['env-bundled-skill'])
+      const userOverride = await setupLocal(envHome, { includeDefaultRoots: false, includeUserDefaults: true })
+      onTestFinished(() => userOverride.fiber.dispose())
+      expect((await userOverride.skills.list()).map(skill => skill.name)).toEqual(['env-skill'])
 
       process.env.DSH_HOME = join(envHome, 'empty-dsh')
       delete process.env.DSH_BUNDLED_SKILL_DIR

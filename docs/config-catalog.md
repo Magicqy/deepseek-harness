@@ -100,6 +100,12 @@ export interface Config {
    * under the same per-directory trimmed-content dedup; empty disables the overlay.
    */
   localInstructionFileCandidates?: string[]
+  /**
+   * Ordered project-root-relative files loaded after the root's local candidates,
+   * not repeated in descendant scopes. Both separators are accepted; absolute or
+   * lexically escaping paths are invalid. Empty adds no files.
+   */
+  projectInstructionFiles?: string[]
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-agent-instructions -->
@@ -3329,20 +3335,26 @@ export interface Config {
 ## `@deepseek-ai/dsh-skill-filesystem`
 
 - `inject`: `skills`
-- `source`: [`packages/skill/skill-filesystem/src/index.ts:48`](../packages/skill/skill-filesystem/src/index.ts)
+- `source`: [`packages/skill/skill-filesystem/src/index.ts:49`](../packages/skill/skill-filesystem/src/index.ts)
 
 ```ts config-catalog
 /** Local filesystem skill provider configuration. */
 export interface Config {
   /** Unique provider name. Defaults to `filesystem`. */
   providerName?: string
-  /** Whether project and user roots are included around custom roots. */
+  /** Default for the project and user root switches; also gates the environment bundled root. Defaults to true. */
   includeDefaultRoots?: boolean
+  /** Include `.dsh/skills` and `.agents/skills` under the lookup's project root. Defaults to `includeDefaultRoots`. */
+  includeProjectDefaults?: boolean
+  /** Include the DSH and agents home skill roots. Defaults to `includeDefaultRoots`. */
+  includeUserDefaults?: boolean
+  /** Additional project-relative roots in configured order, independent of the default switches. Absolute, escaping or Windows-aliased paths are rejected. */
+  projectSkillDirs?: string[]
   /** DeepSeek Harness config root. Defaults to `$DSH_HOME` or `~/.dsh`. */
   dshHome?: string
   /** Shared agent config root. Defaults to `$DSH_AGENTS_HOME` or `~/.agents`. */
   agentsHome?: string
-  /** Additional skill roots scanned after project roots and before user roots. */
+  /** Additional host-local skill roots scanned after project roots and before user roots; relative paths resolve at provider construction. */
   customSkillDirs?: string[]
   /** Whether host-local skill roots are watched for catalog changes. */
   watch?: boolean
@@ -3356,7 +3368,7 @@ export interface Config {
   watchMaxProjects?: number
   /** Whether watched symbolic links follow their target files. */
   watchFollowSymlinks?: boolean
-  /** Bundled skill root; defaults to `$DSH_BUNDLED_SKILL_DIR` when default roots are included, otherwise mounts none. */
+  /** Bundled skill root; defaults to `$DSH_BUNDLED_SKILL_DIR` only when `includeDefaultRoots` is true. */
   bundledSkillDir?: string
 }
 ```
