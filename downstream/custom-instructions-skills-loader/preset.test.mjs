@@ -39,6 +39,15 @@ test('defaults preserve Standard capabilities and isolate the two filesystem sou
   assert.equal(persona.includeRuntimeContext, undefined)
 })
 
+test('!!js stays unevaluated in nested config until the Loader mounts the preset', () => {
+  const expression = '(() => { throw new Error("must not run during parsing") })()'
+  const modified = template.replace('                  modelSelection: true', `                  modelSelection: !!js '${expression}'`)
+  assert.notEqual(modified, template)
+  const definition = createDefinition(Preset.Config({}), modified)
+  const row = definition.plugins.find(plugin => plugin.id === 'delegation').config.find(plugin => plugin.id === 'tool-subagent')
+  assert.deepEqual(row.config.modelSelection, { __jsExpr: expression })
+})
+
 const make = pluginOverrides => createDefinition(Preset.Config({ pluginOverrides }), template)
 
 test('原有路径和 Persona 参数全部通过通用入口传递', () => {

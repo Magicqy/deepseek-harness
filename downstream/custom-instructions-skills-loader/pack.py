@@ -106,7 +106,7 @@ def shared_peers(plugins: dict[Path, bytes], runtime: str) -> dict[str, str]:
     return dict(sorted(peers.items()))
 
 
-def make_bundle(version: str, output_dir: Path) -> Path:
+def make_bundle(version: str, output_dir: Path, host_node_modules: Path | None = None) -> Path:
     runtime = manifest(ROOT / "package.json")["version"]
     for owner in (INSTRUCTIONS, SKILLS, WEB):
         if manifest(owner / "package.json")["version"] != runtime:
@@ -114,6 +114,9 @@ def make_bundle(version: str, output_dir: Path) -> Path:
     instruction_code = built_plugin(INSTRUCTIONS, ("projectInstructionFiles",))
     skill_code = built_plugin(SKILLS, ("projectSkillDirs", "includeProjectDefaults", "includeUserDefaults"))
     peers = shared_peers({INSTRUCTIONS: instruction_code, SKILLS: skill_code}, runtime)
+    if host_node_modules is not None:
+        runtime = manifest(host_node_modules / "@deepseek-ai/dsh/package.json")["version"]
+        peers = {name: manifest(host_node_modules / name / "package.json")["version"] for name in peers}
     package = {
         "name": NAME,
         "version": version,
@@ -169,10 +172,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True, help="Unique semver for this bundle release")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "dist" / NAME)
+    parser.add_argument(
+        "--host-node-modules", type=Path,
+        help="Directory containing the target Desktop's extracted node_modules manifests; "
+        "smoke-test the resulting bundle against that runtime before distributing it",
+    )
     args = parser.parse_args()
     if not re.fullmatch(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?", args.version):
         parser.error("--version must be a semantic version without path separators")
-    print(make_bundle(args.version, args.output_dir.resolve()))
+    print(make_bundle(args.version, args.output_dir.resolve(), args.host_node_modules))
 
 
 if __name__ == "__main__":

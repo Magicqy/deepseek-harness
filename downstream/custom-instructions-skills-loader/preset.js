@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { validatePaths } from './project-sources.js'
 import { Service } from '@deepseek-ai/cordis'
-import { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
+import * as Include from '@deepseek-ai/cordis-plugin-include'
 import { EntryGroup, isJsExpr } from '@deepseek-ai/cordis-plugin-loader'
 import z from '@deepseek-ai/schemastery'
 import yaml from 'js-yaml'
@@ -42,7 +42,9 @@ function indexRows(rows, index = new Map()) {
 
 /** 在 Standard 派生模板上叠加用户配置，保留默认能力和 Loader 表达式。 */
 export function createDefinition(config, template) {
-  const parsed = yaml.load(template, { schema: entryListSchema })
+  const parsed = typeof Include.parseEntryYaml === 'function'
+    ? Include.parseEntryYaml(template)
+    : yaml.load(template, { schema: Include.entryListSchema })
   const definition = parsed[0].insert[0].config
   const rows = indexRows(definition.plugins)
   const instructions = rows.get('agent-instructions')
