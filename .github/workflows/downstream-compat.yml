@@ -1,0 +1,40 @@
+name: downstream-compat
+
+on:
+  push:
+    paths:
+      - 'downstream/**'
+      - 'packages/context/agent-instructions/**'
+      - 'packages/skill/skill-filesystem/**'
+      - 'package.json'
+      - '.github/workflows/downstream-compat.yml'
+  pull_request:
+    paths:
+      - 'downstream/**'
+      - 'packages/context/agent-instructions/**'
+      - 'packages/skill/skill-filesystem/**'
+      - 'package.json'
+      - '.github/workflows/downstream-compat.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Prepare semver
+        run: |
+          mkdir -p "$RUNNER_TEMP/dsh-compat"
+          cd "$RUNNER_TEMP/dsh-compat"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund semver@^7.8.6
+      - name: Check downstream DSH compatibility
+        env:
+          DSH_COMPAT_SEMVER_ROOT: ${{ runner.temp }}/dsh-compat
+        run: node --test downstream/dsh-compat.test.mjs
