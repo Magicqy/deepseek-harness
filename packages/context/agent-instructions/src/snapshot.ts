@@ -24,6 +24,8 @@ export interface ProjectSnapshotRequest {
   readonly projectRootMarkers: readonly string[]
   readonly instructionFileCandidates: readonly string[]
   readonly localInstructionFileCandidates: readonly string[]
+  /** Project-root-relative files loaded in addition to the ordinary project candidates; empty or absent adds none. */
+  readonly projectInstructionFiles?: readonly string[]
   /** Project-relative directories (from active or pending scopes) probed alongside the ancestor chain. */
   readonly extraDirectories: readonly string[]
   /** Touched file paths whose descendant directories under `cwd` are probed alongside the ancestor chain. */
@@ -141,6 +143,14 @@ export async function inspectProjectInstructions(
     for (const group of [request.instructionFileCandidates, request.localInstructionFileCandidates]) {
       for (const candidate of group) {
         const absolutePath = P.join(directory, candidate)
+        if (seen.has(absolutePath)) continue
+        seen.add(absolutePath)
+        candidates.push(absolutePath)
+      }
+    }
+    if (directory === projectRoot) {
+      for (const candidate of request.projectInstructionFiles ?? []) {
+        const absolutePath = P.join(projectRoot, candidate)
         if (seen.has(absolutePath)) continue
         seen.add(absolutePath)
         candidates.push(absolutePath)

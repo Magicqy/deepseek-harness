@@ -266,6 +266,24 @@ export function instructionScopeKey(displayPath: string): string {
 }
 
 /**
+ * Resolve a file's logical scope key, including an explicit project-root assignment.
+ * @param file - file and optional logical scope override.
+ * @returns the per-candidate scope key.
+ */
+export function instructionFileScopeKey(file: InstructionFile): string {
+  return file.scope ?? instructionScopeKey(file.displayPath)
+}
+
+/**
+ * Resolve a file's logical directory, which can differ from its physical parent.
+ * @param file - file and optional logical scope override.
+ * @returns the directory where these instructions apply.
+ */
+export function instructionFileDirectory(file: InstructionFile): string {
+  return decodeScopeKey(instructionFileScopeKey(file)).directory
+}
+
+/**
  * Recover the directory and candidate name that {@link candidateScopeKey} encoded.
  * @param scope - a per-candidate scope key.
  * @returns the directory scope and the candidate file name within it.
@@ -289,7 +307,7 @@ const ADDITIONAL_INSTRUCTIONS_GUIDANCE = 'Use them as guidance when relevant; mo
   + 'They do not override system, developer, or direct user instructions.'
 
 function additionalSectionText(file: LoadedInstructionFile, path: string): string {
-  const scope = scopeForDisplayPath(file.displayPath)
+  const scope = instructionFileDirectory(file)
   // A user-global file applies outside any project directory; its scope directory
   // is an internal key or a home directory, which this sentence must not name.
   const applicability = inUserGlobalChain(scope)
@@ -501,7 +519,7 @@ function renderInstructionContext(
 }
 
 function isUserGlobalInstruction(file: InstructionFile): boolean {
-  return inUserGlobalChain(scopeForDisplayPath(file.displayPath))
+  return inUserGlobalChain(instructionFileDirectory(file))
 }
 
 /**

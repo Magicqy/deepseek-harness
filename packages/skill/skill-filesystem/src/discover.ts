@@ -14,7 +14,7 @@ import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import { z } from 'zod'
 
 /** Skill sources produced by filesystem root discovery. */
-export type FileSystemSkillSource = 'project-dsh' | 'project-agents' | 'custom' | 'user-dsh' | 'user-agents' | 'bundled'
+export type FileSystemSkillSource = 'project-dsh' | 'project-agents' | 'project-custom' | 'custom' | 'user-dsh' | 'user-agents' | 'bundled'
 
 /** Filesystem operations required by {@link scanSkillRoots}; satisfied by `ctx.fs` and `ExecHostContext.files`. */
 export type SkillDiscoveryFiles = Pick<FileSystem, 'resolve' | 'processPath' | 'stat' | 'listDir' | 'readText'>
@@ -33,6 +33,13 @@ export interface SkillDiscoveryRootSpec {
 export interface SkillDiscoveryRequest {
   /** Working directory from which to locate `.git` and scan `.dsh/skills` and `.agents/skills`. */
   readonly projectCwd?: string | undefined
+  /**
+   * Whether the project default roots `.dsh/skills` and `.agents/skills` are included.
+   * Omitted means included. Explicit project roots are appended after them.
+   */
+  readonly includeProjectDefaults?: boolean | undefined
+  /** Project-root-relative skill roots appended after the project default roots, in configured order. */
+  readonly projectSkillDirs?: readonly string[] | undefined
   /** Explicit roots to scan (appended after project roots when `projectCwd` is also set). */
   readonly roots?: readonly SkillDiscoveryRootSpec[] | undefined
   /** When true, only resolve root paths without listing or reading files. */
@@ -102,7 +109,7 @@ const skillDiscoveryEntrySchema = z.discriminatedUnion('kind', [
 ])
 
 const skillDiscoveryRootResultSchema = z.object({
-  source: z.enum(['project-dsh', 'project-agents', 'custom', 'user-dsh', 'user-agents', 'bundled']),
+  source: z.enum(['project-dsh', 'project-agents', 'project-custom', 'custom', 'user-dsh', 'user-agents', 'bundled']),
   path: z.string(),
   error: z.string().optional(),
   entries: z.array(skillDiscoveryEntrySchema),
@@ -180,10 +187,15 @@ export async function scanSkillRoots(
       current = parent
     }
     host.signal?.throwIfAborted()
-    specs.push(
-      { source: 'project-dsh', path: host.path.join(projectRoot, '.dsh', 'skills') },
-      { source: 'project-agents', path: host.path.join(projectRoot, '.agents', 'skills') },
-    )
+    if (request.includeProjectDefaults !== false) {
+      specs.push(
+        { source: 'project-dsh', path: host.path.join(projectRoot, '.dsh', 'skills') },
+        { source: 'project-agents', path: host.path.join(projectRoot, '.agents', 'skills') },
+      )
+    }
+    for (const dir of request.projectSkillDirs ?? []) {
+      specs.push({ source: 'project-custom', path: host.path.resolve(projectRoot, dir) })
+    }
   }
   if (request.roots !== undefined) {
     specs.push(...request.roots)

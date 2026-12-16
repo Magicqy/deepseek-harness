@@ -17,6 +17,7 @@ import {
   findProjectRoot,
   instructionFileKey,
   probeScopeInstruction,
+  projectInstructionCandidates,
   readScopeInstruction,
   relativeDisplay,
   scopeInstructionFile,
@@ -28,6 +29,7 @@ import {
   candidateScopeKey,
   decodeScopeKey,
   instructionCandidateGroup,
+  instructionFileScopeKey,
   instructionScopeKey,
   inUserGlobalChain,
   isExecutionHostHomeDirectory,
@@ -187,7 +189,7 @@ export function baselineInstructionState(files: LoadedInstructionFile[]): {
     const digest = instructionContentSha1(file.content)
     const change: AgentInstructionChange = {
       action: 'set',
-      scope: instructionScopeKey(file.displayPath),
+      scope: instructionFileScopeKey(file),
       path: file.displayPath,
       digest,
     }
@@ -293,8 +295,7 @@ export async function reconcileInstructionContext(
   const scopes = new Set<string>()
   const baselineScopes = new Set<string>()
   const addDirScopes = (target: Set<string>, directory: string): void => {
-    for (const candidate of resolved.instructionFileCandidates) target.add(candidateScopeKey(directory, candidate))
-    for (const candidate of resolved.localInstructionFileCandidates) target.add(candidateScopeKey(directory, candidate))
+    for (const candidate of projectInstructionCandidates(directory, resolved)) target.add(candidateScopeKey(directory, candidate))
   }
   const addProjectScopes = (target: Set<string>, dir: string): void => {
     addDirScopes(target, relativeScope(projectRoot, dir))
@@ -310,6 +311,8 @@ export async function reconcileInstructionContext(
     if (!isAgentInstructionsSource(message.source)) continue
     for (const change of workspaceInstructionChanges(message.source)) {
       if (!options.includeBaselineScopes && baselineScopes.has(change.scope)) continue
+      const { directory, candidateName } = decodeScopeKey(change.scope)
+      if (!inUserGlobalChain(directory) && !projectInstructionCandidates(directory, resolved).includes(candidateName)) continue
       scopes.add(change.scope)
     }
   }
@@ -321,6 +324,9 @@ export async function reconcileInstructionContext(
   }
   for (const touchedPath of options.touchedPaths) {
     for (const dir of descendantDirsBetween(cwd, touchedPath)) addProjectScopes(scopes, dir)
+  }
+  if (!options.includeBaselineScopes) {
+    for (const scope of baselineScopes) scopes.delete(scope)
   }
 
   const versions = versionStatesFor(session, versionCache)
@@ -356,7 +362,11 @@ export async function reconcileInstructionContext(
   const versionUpdates: InstructionVersionUpdate[] = []
   const pushRemoval = (scope: string, path: string, state?: InstructionVersionState): void => {
     const change: AgentInstructionChange = { action: 'remove', scope, path }
-    items.push({ change, file: { absolutePath: `removed:${scope}`, displayPath: path, content: '' } })
+    const candidate = scopeInstructionFile(scope, projectRoot, resolved)
+    items.push({ change, file: {
+      absolutePath: `removed:${scope}`, displayPath: path, content: '',
+      ...candidate.scope === undefined ? {} : { scope: candidate.scope },
+    } })
     versionUpdates.push({ change, ...state === undefined ? {} : { state } })
   }
   const scopesByGroup = new Map<string, string[]>()

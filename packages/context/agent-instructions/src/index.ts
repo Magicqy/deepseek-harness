@@ -26,7 +26,7 @@ import type { Session, UserMessage } from '@deepseek-ai/dsh-session'
 import type { ToolHostTarget, ToolExecution, ToolExecutionResult, ToolExecutionToken } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-tool-exec-host'
 import { Config, resolveConfig, workspaceBaselineIdentity, type ResolvedConfig } from './config.ts'
-import { executionHostHomeFiles, loadBaselineInstructionSet, type ExecutionHostFiles } from './files.ts'
+import { executionHostHomeFiles, loadBaselineInstructionSet, projectInstructionCandidates, type ExecutionHostFiles } from './files.ts'
 import { trimmedInstructionDigest } from './digest.ts'
 import {
   applyInstructionVersionUpdates,
@@ -43,10 +43,10 @@ import {
   decodeScopeKey,
   displayPathFunctions,
   instructionCandidateGroup,
-  instructionScopeKey,
+  instructionFileDirectory,
+  instructionFileScopeKey,
   inUserGlobalChain,
   isUserGlobalDirectory,
-  scopeForDisplayPath,
   type AgentInstructionChange,
   type InstructionHosts,
 } from './render.ts'
@@ -106,6 +106,7 @@ function expectedRelativeRoot(
 ): string | undefined {
   if (preparedIdentity === undefined) return undefined
   if (identity !== undefined && identity !== preparedIdentity) return undefined
+  if (resolved.projectInstructionFiles.length > 0) return undefined
   const prefix = '{"projectRoot":'
   const suffix = workspaceBaselineIdentity(resolved, '', '').slice(prefix.length + 2)
   return preparedIdentity.slice(prefix.length, -suffix.length)
@@ -157,6 +158,7 @@ function buildSnapshotRequest(
     projectRootMarkers: resolved.projectRootMarkers,
     instructionFileCandidates: resolved.instructionFileCandidates,
     localInstructionFileCandidates: resolved.localInstructionFileCandidates,
+    projectInstructionFiles: resolved.projectInstructionFiles,
     extraDirectories: [...extraDirectories],
     touchedPaths,
     expectedVersions,
@@ -294,7 +296,9 @@ export function apply(ctx: Context, config: Config): void {
     const projectRoot = snapshot.projectRoot
     const projectFileSystem = snapshotFileSystem(snapshot)
     const userGlobalFileSystem = host === undefined ? snapshotFileSystem(snapshot, fileSystem) : fileSystem
-    const identity = workspaceBaselineIdentity(resolved, cwd, projectRoot)
+    const identity = workspaceBaselineIdentity(
+      resolved, cwd, projectRoot, agent.session.header.cwd ?? ctx.workingDirectory.defaultDirectory,
+    )
     if (touchedPaths.length === 0 && pending.length > 0 && prepared?.identity === identity) return pending[0]
     const visibleBaseline = visibleBaselineSource(agent, authorityMessages)
     const baselinePresent = visibleBaseline !== undefined
@@ -314,6 +318,7 @@ export function apply(ctx: Context, config: Config): void {
         maxSourceBytes: resolved.maxSourceBytes,
         instructionFileCandidates: resolved.instructionFileCandidates,
         localInstructionFileCandidates: resolved.localInstructionFileCandidates,
+        projectInstructionFiles: resolved.projectInstructionFiles,
         projectRoot,
         replacePreviousBaseline,
         hosts,
@@ -324,7 +329,7 @@ export function apply(ctx: Context, config: Config): void {
       const observedBaseline = baselineInstructionState(instructions?.observed ?? [])
       const includedDigestsByGroup = new Map<string, Set<string>>()
       for (const file of instructions?.included ?? []) {
-        const group = instructionCandidateGroup(scopeForDisplayPath(file.displayPath))
+        const group = instructionCandidateGroup(instructionFileDirectory(file))
         const digests = includedDigestsByGroup.get(group) ?? new Set<string>()
         digests.add(trimmedInstructionDigest(file.content))
         includedDigestsByGroup.set(group, digests)
@@ -334,13 +339,14 @@ export function apply(ctx: Context, config: Config): void {
       const excludedScopes = new Set(observedBaseline.changes.keys())
       for (const scope of baseline.changes.keys()) excludedScopes.delete(scope)
       for (const file of instructions?.deduped ?? []) {
-        const group = instructionCandidateGroup(scopeForDisplayPath(file.displayPath))
+        const group = instructionCandidateGroup(instructionFileDirectory(file))
         if (includedDigestsByGroup.get(group)?.has(trimmedInstructionDigest(file.content))) {
-          excludedScopes.delete(instructionScopeKey(file.displayPath))
+          excludedScopes.delete(instructionFileScopeKey(file))
         }
       }
       excludedBaselineScopes = excludedScopes
       nextPreparation = { identity, host: host?.id, excludedScopes }
+      if (replacePreviousBaseline) instructionVersions.delete(agent.session)
       let versionStates = instructionVersions.get(agent.session)
       if (versionStates === undefined && baseline.versions.size > 0) {
         versionStates = new Map()
@@ -352,11 +358,16 @@ export function apply(ctx: Context, config: Config): void {
         content.push(...baselineContent)
         const replacementScopes = new Set(baseline.changes.keys())
         const replacementRemovals = replacePreviousBaseline
-          ? visibleBaseline.changes.flatMap(change => (
-            change.action === 'remove' || replacementScopes.has(change.scope)
-              ? []
-              : [{ action: 'remove' as const, scope: change.scope, path: change.path }]
-          ))
+          ? [...visibleInstructionChanges(agent, authorityMessages).values()].flatMap((change) => {
+            if (change.action === 'remove' || replacementScopes.has(change.scope)) return []
+            const { directory, candidateName } = decodeScopeKey(change.scope)
+            const retiredCandidate = !inUserGlobalChain(directory)
+              && !projectInstructionCandidates(directory, resolved).includes(candidateName)
+            const priorBaselineScope = visibleBaseline.changes.some(previous => previous.scope === change.scope)
+            return priorBaselineScope || directory === '.' || retiredCandidate
+              ? [{ action: 'remove' as const, scope: change.scope, path: change.path }]
+              : []
+          })
           : []
         const baselineChanges = [...replacementRemovals, ...baseline.changes.values()]
         changes.push(...baselineChanges)

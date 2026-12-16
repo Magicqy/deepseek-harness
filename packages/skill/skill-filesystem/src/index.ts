@@ -58,12 +58,14 @@ import {
 
 const PROJECT_DSH_RANK = 100
 const PROJECT_AGENTS_RANK = 200
+const PROJECT_CUSTOM_RANK = 225
 const CUSTOM_RANK = 300
 const USER_DSH_RANK = 400
 const USER_AGENTS_RANK = 500
 const SOURCE_RANKS: Record<FileSystemSkillSource, number> = {
   'project-dsh': PROJECT_DSH_RANK,
   'project-agents': PROJECT_AGENTS_RANK,
+  'project-custom': PROJECT_CUSTOM_RANK,
   'custom': CUSTOM_RANK,
   'user-dsh': USER_DSH_RANK,
   'user-agents': USER_AGENTS_RANK,
@@ -80,8 +82,17 @@ export const inject = ['skills']
 export interface Config {
   /** Unique provider name. Defaults to `filesystem`. */
   providerName?: string
-  /** Whether project and user roots are included around custom roots. */
+  /** Default for the project and user root switches; also gates the environment bundled root. Defaults to true. */
   includeDefaultRoots?: boolean
+  /** Include `.dsh/skills` and `.agents/skills` under the lookup's project root. Defaults to `includeDefaultRoots`. */
+  includeProjectDefaults?: boolean
+  /** Include the DSH and agents home skill roots. Defaults to `includeDefaultRoots`. */
+  includeUserDefaults?: boolean
+  /**
+   * Additional project-relative roots in configured order, independent of the default switches.
+   * Absolute, escaping or Windows-aliased paths are rejected.
+   */
+  projectSkillDirs?: string[]
   /** DeepSeek Harness config root. Defaults to `$DSH_HOME` or `~/.dsh`. */
   dshHome?: string
   /** Shared agent config root. Defaults to `$DSH_AGENTS_HOME` or `~/.agents`. */
@@ -107,6 +118,9 @@ export interface Config {
 export const Config: Schema<Config> = z.object({
   providerName: z.string().min(1).default('filesystem'),
   includeDefaultRoots: z.boolean().default(true),
+  includeProjectDefaults: z.boolean(),
+  includeUserDefaults: z.boolean(),
+  projectSkillDirs: z.array(z.string()).default([]),
   dshHome: z.string(),
   agentsHome: z.string(),
   customSkillDirs: z.array(z.string()).default([]),
@@ -176,7 +190,9 @@ export function apply(ctx: Context, config: Config = {}): void {
 /** Provider that maps local project/user skill roots into `ctx.skills`. */
 export class FileSystemSkillProvider implements SkillProvider {
   readonly name: string
-  private readonly includeDefaultRoots: boolean
+  private readonly includeProjectDefaults: boolean
+  private readonly includeUserDefaults: boolean
+  private readonly projectSkillDirs: string[]
   private readonly dshHome: string
   private readonly agentsHome: string
   private readonly customSkillDirs: string[]
@@ -196,7 +212,10 @@ export class FileSystemSkillProvider implements SkillProvider {
     config: Config = {},
   ) {
     this.name = config.providerName ?? 'filesystem'
-    this.includeDefaultRoots = config.includeDefaultRoots ?? true
+    const includeDefaultRoots = config.includeDefaultRoots ?? true
+    this.includeProjectDefaults = config.includeProjectDefaults ?? includeDefaultRoots
+    this.includeUserDefaults = config.includeUserDefaults ?? includeDefaultRoots
+    this.projectSkillDirs = (config.projectSkillDirs ?? []).map(validateProjectSkillDir)
     this.dshHome = resolveDshHome(config.dshHome)
     this.agentsHome = resolveAgentsHome(config.agentsHome)
     this.customSkillDirs = (config.customSkillDirs ?? []).map(root => resolve(root))
@@ -206,7 +225,7 @@ export class FileSystemSkillProvider implements SkillProvider {
     // must see only its explicit roots, or every such provider would
     // re-discover the app's bundled skills under its own provider name.
     const bundledSkillDir = config.bundledSkillDir
-      ?? (this.includeDefaultRoots ? process.env.DSH_BUNDLED_SKILL_DIR : undefined)
+      ?? (includeDefaultRoots ? process.env.DSH_BUNDLED_SKILL_DIR : undefined)
     this.bundledSkillDir = bundledSkillDir === undefined ? undefined : resolve(bundledSkillDir)
     ctx.inject(['execHosts'], (scope) => {
       this.execHostFiles = {
@@ -230,10 +249,13 @@ export class FileSystemSkillProvider implements SkillProvider {
    */
   async list(options: SkillLookupOptions): Promise<SkillCandidate[] | SkillProviderObservation> {
     const host = options.host
-    const execHostProject = host !== undefined && this.includeDefaultRoots && options.cwd !== undefined
+    const cwd = options.cwd
     const onlyMachine = host !== undefined && this.ctx.get('toolExecHosts')?.allowHostSwitch === false
+    const execHostProject = host !== undefined && cwd !== undefined
+      && (this.includeProjectDefaults || this.projectSkillDirs.length > 0)
+    const execHostHome = onlyMachine && this.includeUserDefaults && cwd !== undefined
     let hostRoots: SkillRoot[] = []
-    if (!onlyMachine) hostRoots = await this.roots(execHostProject ? undefined : options.cwd, options.signal)
+    if (!onlyMachine) hostRoots = await this.roots(execHostProject ? undefined : cwd, options.signal)
     let complete = true
     try {
       await this.watchManager.observeRoots(hostRoots)
@@ -242,8 +264,8 @@ export class FileSystemSkillProvider implements SkillProvider {
       complete = false
     }
     const candidates: SkillCandidate[] = []
-    if (execHostProject) {
-      const discovered = await this.discoverExecHostRoots(options.cwd, host, onlyMachine, options.signal)
+    if (host !== undefined && cwd !== undefined && (execHostProject || execHostHome)) {
+      const discovered = await this.discoverExecHostRoots(cwd, host, execHostHome, execHostProject, options.signal)
       if (!discovered.complete) complete = false
       candidates.push(...discovered.candidates)
     }
@@ -329,6 +351,7 @@ export class FileSystemSkillProvider implements SkillProvider {
     cwd: string,
     host: string,
     includeHomeRoots: boolean,
+    includeProject: boolean,
     signal?: AbortSignal,
   ): Promise<{ candidates: SkillCandidate[]; complete: boolean }> {
     signal?.throwIfAborted()
@@ -344,7 +367,16 @@ export class FileSystemSkillProvider implements SkillProvider {
       let roots: SkillDiscoveryRootSpec[] | undefined
       // The home directory comes from the connection's handshake, which the discovery run needs anyway.
       if (includeHomeRoots) roots = execHostHomeRoots(await execHostFiles.execHosts.capabilities(handle, control))
-      result = await execHostFiles.discoverProjectSkills(handle, { projectCwd: cwd, roots }, control)
+      result = await execHostFiles.discoverProjectSkills(handle, {
+        ...includeProject
+          ? {
+            projectCwd: cwd,
+            ...this.includeProjectDefaults ? {} : { includeProjectDefaults: false },
+            ...this.projectSkillDirs.length === 0 ? {} : { projectSkillDirs: this.projectSkillDirs },
+          }
+          : {},
+        ...roots === undefined ? {} : { roots },
+      }, control)
     } catch (error) {
       signal?.throwIfAborted()
       this.logSkippedExecHostFallbackRoots(cwd, host, errorMessage(error))
@@ -362,22 +394,34 @@ export class FileSystemSkillProvider implements SkillProvider {
 
   private async roots(cwd: string | undefined, signal?: AbortSignal): Promise<SkillRoot[]> {
     const roots: SkillRoot[] = []
-    if (this.includeDefaultRoots && cwd !== undefined) {
+    if (cwd !== undefined && (this.includeProjectDefaults || this.projectSkillDirs.length > 0)) {
       const resolved = await scanSkillRoots(
         { projectCwd: resolve(cwd), resolveOnly: true },
         this.hostDiscoveryHost(false, signal),
       )
-      for (const root of resolved.roots) {
+      const projectDsh = resolved.roots.find(root => root.source === 'project-dsh')
+      const projectRoot = projectDsh === undefined ? resolve(cwd) : dirname(dirname(projectDsh.path))
+      if (this.includeProjectDefaults) {
+        for (const root of resolved.roots) {
+          roots.push({
+            path: root.path,
+            source: root.source,
+            rank: SOURCE_RANKS[root.source],
+            projectRoot,
+          })
+        }
+      }
+      for (const dir of this.projectSkillDirs) {
         roots.push({
-          path: root.path,
-          source: root.source,
-          rank: SOURCE_RANKS[root.source],
-          projectRoot: dirname(dirname(root.path)),
+          path: resolve(projectRoot, dir),
+          source: 'project-custom',
+          rank: PROJECT_CUSTOM_RANK,
+          projectRoot,
         })
       }
     }
     roots.push(...this.customSkillDirs.map(path => ({ path, source: 'custom' as const, rank: CUSTOM_RANK })))
-    if (this.includeDefaultRoots) {
+    if (this.includeUserDefaults) {
       roots.push(
         { path: join(this.dshHome, 'skills'), source: 'user-dsh', rank: USER_DSH_RANK, skipSystem: true },
         { path: join(this.agentsHome, 'skills'), source: 'user-agents', rank: USER_AGENTS_RANK },
@@ -388,6 +432,18 @@ export class FileSystemSkillProvider implements SkillProvider {
     }
     return roots
   }
+}
+
+function validateProjectSkillDir(path: string): string {
+  // Resolve both separator styles consistently and reject Windows path aliases.
+  const portable = path.replaceAll('\\', '/')
+  const normalized = posix.normalize(portable)
+  if (path.length === 0 || path.includes('\0') || path.includes(':') || posix.isAbsolute(portable)
+    || portable.split('/').some(segment => segment !== '.' && segment !== '..' && /[. ]$/u.test(segment))
+    || normalized === '..' || normalized.startsWith('../')) {
+    throw new TypeError(`skill-filesystem: projectSkillDirs entry ${JSON.stringify(path)} must be a non-empty relative path within the project root without Windows path aliases`)
+  }
+  return normalized
 }
 
 type SkillWatchEvent = 'add' | 'addDir' | 'change' | 'unlink' | 'unlinkDir'
