@@ -1,0 +1,23 @@
+{
+  "name": "custom-wtr",
+  "version": "0.1.0",
+  "description": "在同一 DSH 会话中切换项目自行管理的 Git 工作树并返回起始目录。",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "dsh": "0.3.0-rc.2" },
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "files": ["index.js", "checkout.js", "cordis.patch.yml"],
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": "0.2.3-alpha.4",
+    "@deepseek-ai/schemastery": "3.20.0-alpha.3"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-tools": { "optional": true },
+    "@deepseek-ai/schemastery": { "optional": true }
+  }
+}
