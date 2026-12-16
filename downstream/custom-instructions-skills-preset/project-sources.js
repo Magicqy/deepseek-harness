@@ -88,7 +88,7 @@ export async function validateProjectSources(fs, cwd, config, signal) {
   await check(directories, 'directory', ['.git'], 'projectSkillDirs')
   signal.throwIfAborted()
   if (problems.length > 0) {
-    throw new Error(`“个人开发”模式配置不完整，本次模型请求未执行。当前工作目录：${cwd}；${problems.join('；')}。请补齐上述文件/目录，或在个人开发预设的 pluginOverrides 中修改 agent-instructions.projectInstructionFiles / skill-filesystem.projectSkillDirs，或切换到 Standard 模式。修复后请重新发送本次输入。不会自动回退到其他项目指令或技能。`)
+    throw new Error(`个人配置不完整，本次模型请求未执行。当前工作目录：${cwd}；${problems.join('；')}。请补齐上述文件/目录，或在个人配置预设的 pluginOverrides 中修改 agent-instructions.projectInstructionFiles / skill-filesystem.projectSkillDirs，或切换到 Standard 模式。修复后请重新发送本次输入。不会自动回退到其他项目指令或技能。`)
   }
 }
 

@@ -18,10 +18,10 @@ export default defineConfig({
     },
   },
   test: {
-    include: ['downstream/custom-instructions-skills-loader/project-sources.integration.spec.ts'],
+    include: ['downstream/custom-instructions-skills-preset/project-sources.integration.spec.ts'],
     execArgv: vitestExecArgv,
     pool: 'forks',
     maxWorkers: 1,
-    server: { deps: { inline: [/custom-instructions-skills-loader/] } },
+    server: { deps: { inline: [/custom-instructions-skills-preset/] } },
   },
 })

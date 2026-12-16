@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 
-const packageDir = resolve(process.env.CUSTOM_LOADER_TEST_PACKAGE ?? '')
+const packageDir = resolve(process.env.CUSTOM_PRESET_TEST_PACKAGE ?? '')
 const { default: Preset, createDefinition } = await import(pathToFileURL(resolve(packageDir, 'lib/preset.js')).href)
 const template = readFileSync(resolve(packageDir, 'preset.template.yml'), 'utf8')
 const loaderConfig = (definition, id) => definition.plugins.find(row => row.id === id).config
@@ -17,7 +17,7 @@ const defaultSkills = '.agents/custom-profile/skills'
 test('defaults preserve Standard capabilities and isolate the two filesystem sources', () => {
   const definition = createDefinition(Preset.Config({}), template)
   assert.equal(definition.id, 'custom-instructions-skills')
-  assert.equal(definition.name, '个人开发')
+  assert.equal(definition.name, '个人配置')
   assert.deepEqual(instructions(definition).projectInstructionFiles, [defaultInstruction])
   assert.deepEqual(instructions(definition).instructionFileCandidates, [])
   assert.deepEqual(instructions(definition).localInstructionFileCandidates, [])
@@ -26,7 +26,7 @@ test('defaults preserve Standard capabilities and isolate the two filesystem sou
   assert.equal(skills(definition).includeUserDefaults, true)
   const guard = definition.plugins[0]
   assert.equal(guard.id, 'custom-project-sources')
-  assert.equal(guard.name, 'custom-instructions-skills-loader/project-sources')
+  assert.equal(guard.name, 'custom-instructions-skills-preset/project-sources')
   assert.deepEqual(guard.config, { instructions: instructions(definition), skills: skills(definition) })
   assert.equal(definition.plugins.find(row => row.id === 'tool-bash').disabled.__jsExpr, "process.platform === 'win32'")
   assert.ok(definition.plugins.some(row => row.id === 'planning'))

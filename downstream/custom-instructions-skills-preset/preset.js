@@ -65,7 +65,7 @@ export function createDefinition(config, template) {
   // 保留 Loader 表达式，由同一个 Loader 在挂载预设时求值。
   definition.plugins.unshift({
     id: 'custom-project-sources',
-    name: 'custom-instructions-skills-loader/project-sources',
+    name: 'custom-instructions-skills-preset/project-sources',
     config: { instructions: instructions.config, skills: skills.config },
   })
   return definition

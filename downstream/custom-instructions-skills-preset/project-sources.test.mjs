@@ -3,7 +3,7 @@ import { resolve, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 
-const packageDir = resolve(process.env.CUSTOM_LOADER_TEST_PACKAGE ?? '')
+const packageDir = resolve(process.env.CUSTOM_PRESET_TEST_PACKAGE ?? '')
 const { apply, validateProjectSources } = await import(pathToFileURL(resolve(packageDir, 'lib/project-sources.js')).href)
 const { createDefinition, default: Preset } = await import(pathToFileURL(resolve(packageDir, 'lib/preset.js')).href)
 const { readFileSync } = await import('node:fs')
@@ -52,7 +52,7 @@ test('missing both sources fails visibly before invoking downstream hooks', asyn
   const f = fixture()
   let called = false
   await assert.rejects(hook(f.fs)({ agent: {}, signal: signal() }, () => { called = true }), error => {
-    assert.match(error.message, /个人开发.*配置不完整/)
+    assert.match(error.message, /个人配置.*不完整/)
     assert.ok(error.message.includes(join(root, file)))
     assert.ok(error.message.includes(join(root, directory)))
     assert.match(error.message, /pluginOverrides/)

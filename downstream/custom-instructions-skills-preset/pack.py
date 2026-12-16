@@ -9,7 +9,7 @@ import re
 import tarfile
 
 ROOT = Path(__file__).resolve().parents[2]
-NAME = "custom-instructions-skills-loader"
+NAME = "custom-instructions-skills-preset"
 PRESET_ID = "custom-instructions-skills"
 INSTRUCTIONS = ROOT / "packages/context/agent-instructions"
 SKILLS = ROOT / "packages/skill/skill-filesystem"
@@ -33,8 +33,8 @@ def preset_patch() -> bytes:
     text = replace_once(text, "- id: preset-standard\n", f"- id: preset-{PRESET_ID}\n")
     text = replace_once(
         text, "        id: standard\n        order: 1\n",
-        f"        id: {PRESET_ID}\n        name: 个人开发\n"
-        "        description: 使用当前项目相对路径加载个人指令和技能\n        order: 5\n",
+        f"        id: {PRESET_ID}\n        name: 个人配置\n"
+        "        description: 使用项目内 custom-profile 加载个人指令和技能\n        order: 5\n",
     )
     text = replace_once(
         text,

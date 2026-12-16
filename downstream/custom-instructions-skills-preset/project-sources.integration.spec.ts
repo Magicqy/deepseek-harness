@@ -62,7 +62,7 @@ describe('personal preset project-source admission guard', () => {
     const end = events.findLast(event => event.type === 'turn/end')
     expect(end).toMatchObject({ type: 'turn/end', data: { turn: 1, reason: { kind: 'error', error: { code: 'UNKNOWN' } } } })
     if (end?.type !== 'turn/end' || end.data.reason.kind !== 'error') throw new Error('Expected durable pre-step failure')
-    expect(end.data.reason.error.message).toContain('个人开发')
+    expect(end.data.reason.error.message).toContain('个人配置')
     expect(end.data.reason.error.message).toContain(join(test.root, instructionPath))
     expect(end.data.reason.error.message).toContain(join(test.root, skillDirectory))
     expect(end.data.reason.error.message).toContain('Standard')
