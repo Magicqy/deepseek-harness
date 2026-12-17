@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
+import semver from 'semver'
 
 // 用 Desktop 附带的 Node 运行；测试包复用该进程实际加载的宿主模块。
 const host = createRequire(join(process.env.DSH_INSTALL_DIR, 'package.json'))
@@ -32,18 +33,20 @@ async function mount(t, mode = 'danger-full-access') {
     }
   }
   const manifest = JSON.parse(await readFile(join(pkg, 'package.json'), 'utf8'))
-  assert.equal(manifest.engines.dsh, host('@deepseek-ai/dsh/package.json').version)
+  const runtime = host('@deepseek-ai/dsh/package.json').version
+  assert.ok(semver.satisfies(runtime, manifest.engines.dsh, { includePrerelease: true }), `DSH ${runtime} outside ${manifest.engines.dsh}`)
   const patch = host('js-yaml').load(await readFile(join(pkg, manifest.dsh.bundle.patch), 'utf8'))
   assert.equal(patch[0].insert[0].name, manifest.name)
-  for (const [name, version] of Object.entries(manifest.peerDependencies)) {
-    assert.equal(host(`${name}/package.json`).version, version)
+  for (const [name, range] of Object.entries(manifest.peerDependencies)) {
+    const version = host(`${name}/package.json`).version
+    assert.ok(semver.satisfies(version, range, { includePrerelease: true }), `${name} ${version} outside ${range}`)
     const dir = join(root, 'node_modules', name)
     await mkdir(dir, { recursive: true })
     const url = JSON.stringify(pathToFileURL(host.resolve(name)).href)
     await writeFile(join(dir, 'package.json'), JSON.stringify({ type: 'module', exports: './index.js' }))
     await writeFile(join(dir, 'index.js'), `export * from ${url}; export { default } from ${url};`)
   }
-  for (const service of ['session-projection', 'system-prompt', 'fs-local', 'working-directory', 'sandbox-local', 'subprocess-local', 'sandbox-policy', 'tools']) {
+  for (const service of ['session-data-persisted', 'session-projection', 'system-prompt', 'fs-local', 'working-directory', 'sandbox-local', 'subprocess-local', 'sandbox-policy', 'tools']) {
     await ctx.plugin(host(`@deepseek-ai/dsh-${service}`).default, service === 'sandbox-policy' ? { mode } : {})
   }
   await ctx.plugin(host('@deepseek-ai/dsh-user-approval').default)

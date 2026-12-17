@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { readFile, readdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -24,7 +25,23 @@ test('the fork DSH version is listed as tested', () => {
   )
 })
 
-test('downstream package manifests accept the fork DSH version', async () => {
+test('the range follows the 0.3 release line, including prereleases', () => {
+  for (const version of [...compat.tested, '0.3.0-rc.4', '0.3.0', '0.3.1']) {
+    assert.ok(semver.satisfies(version, compat.range, { includePrerelease: true }), `missing DSH ${version}`)
+  }
+  for (const version of ['0.3.0-rc.1', '0.4.0-rc.1', '0.4.0']) {
+    assert.ok(!semver.satisfies(version, compat.range, { includePrerelease: true }), `unexpected DSH ${version}`)
+  }
+})
+
+function checkManifest(manifest) {
+  assert.equal(manifest.engines?.dsh, compat.range, `${manifest.name}: engines.dsh`)
+  for (const [name, range] of Object.entries(manifest.peerDependencies ?? {})) {
+    if (name.startsWith('@deepseek-ai/dsh-')) assert.equal(range, compat.range, `${manifest.name}: ${name}`)
+  }
+}
+
+test('downstream manifests use the reviewed DSH range', async () => {
   const entries = await readdir(new URL('./', import.meta.url), { withFileTypes: true })
   let checked = 0
   for (const entry of entries) {
@@ -36,14 +53,26 @@ test('downstream package manifests accept the fork DSH version', async () => {
       if (error?.code === 'ENOENT') continue
       throw error
     }
-    const range = manifest.engines?.dsh
-    if (range === undefined) continue
-    assert.equal(typeof range, 'string', `${manifest.name}: engines.dsh must be a string`)
-    assert.ok(
-      semver.satisfies(rootManifest.version, range, { includePrerelease: true }),
-      `${manifest.name}: engines.dsh ${range} does not include DSH ${rootManifest.version}`,
-    )
+    if (!manifest.dsh?.bundle && !manifest.engines?.dsh) continue
+    checkManifest(manifest)
     checked++
   }
   assert.ok(checked > 0, 'no downstream package manifest with engines.dsh was found')
+})
+
+test('the preset packer distinguishes lockstep DSH peers from independent patch releases', () => {
+  const script = [
+    'import json, pack, sys',
+    'runtime = sys.argv[1]',
+    'peers = {"@deepseek-ai/dsh-fs": runtime, "@deepseek-ai/cordis": "4.2.0", "js-yaml": "4.3.2"}',
+    'print(json.dumps(pack.package_manifest("0.0.0", runtime, peers)))',
+  ].join('\n')
+  const manifest = JSON.parse(execFileSync(process.platform === 'win32' ? 'python' : 'python3',
+    ['-B', '-c', script, rootManifest.version], {
+      cwd: join(root, 'downstream/custom-instructions-skills-preset'), encoding: 'utf8',
+    }))
+  checkManifest(manifest)
+  assert.equal(manifest.peerDependencies['@deepseek-ai/dsh-fs'], compat.range)
+  assert.equal(manifest.peerDependencies['@deepseek-ai/cordis'], '~4.2.0')
+  assert.equal(manifest.peerDependencies['js-yaml'], '~4.3.2')
 })

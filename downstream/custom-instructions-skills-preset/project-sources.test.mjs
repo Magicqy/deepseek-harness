@@ -57,7 +57,7 @@ test('missing both sources fails visibly before invoking downstream hooks', asyn
     assert.ok(error.message.includes(join(root, directory)))
     assert.match(error.message, /pluginOverrides/)
     assert.match(error.message, /Standard/)
-    assert.match(error.message, /重新发送/)
+    assert.match(error.message, /待发送队列.*无需重发/)
     return true
   })
   assert.equal(called, false)

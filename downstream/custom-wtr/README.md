@@ -1,6 +1,6 @@
 # 自管 Git 工作树切换（custom-wtr）
 
-这是独立的 DSH Desktop 插件。通过插件管理器安装本地压缩包后，当前 Profile 下允许使用这些工具的会话都可切换工作区，不依赖 Forge 或个人配置预设。当前版本针对 DSH `0.3.0-rc.2`，需要本机 Git 支持 `worktree list --porcelain -z` 和 `rev-parse --path-format=absolute`。
+这是独立的 DSH Desktop 插件。通过插件管理器安装本地压缩包后，当前 Profile 下允许使用这些工具的会话都可切换工作区，不依赖 Forge 或个人配置预设。当前版本接受 DSH `^0.3.0-rc.2`（[兼容策略](../COMPATIBILITY.md)），需要本机 Git 支持 `worktree list --porcelain -z` 和 `rev-parse --path-format=absolute`。
 
 - `enter_worktree_by_path({ path })`：传入项目脚本返回的工作树根绝对路径。可以从主检出进入外部工作树，也可以在同仓库的工作树之间直接切换。
 - `exit_worktree_by_path({})`：返回会话启动目录，包括启动时所在的子目录。若会话本身从工作树启动，返回的就是该工作树；要去主检出，按路径进入主检出。

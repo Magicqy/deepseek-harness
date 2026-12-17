@@ -68,10 +68,16 @@ describe('personal preset project-source admission guard', () => {
     expect(end.data.reason.error.message).toContain('Standard')
     expect(errors).toHaveLength(1)
 
+    // DSH returns the unconsumed prompt on a pre-step error. Simulate removing it
+    // from the queue before submitting a replacement, not appending a second turn.
+    expect(test.agent.inbox.nextTurn).toMatchObject([{ content: [{ text: 'must not reach the model' }] }])
+    test.agent.inbox.splice('next-turn', 0, 1, [])
     await test.configure()
     await test.send('retry after configuring the project')
 
     expect(test.adapter.requests).toHaveLength(1)
+    const prompts = test.adapter.requests[0].messages.filter(message => message.role === 'user' && message.source.kind === 'user')
+    expect(prompts).toMatchObject([{ content: [{ text: 'retry after configuring the project' }] }])
     expect(errors).toHaveLength(1)
     expect(test.agent.session.snapshotEvents().findLast(event => event.type === 'turn/end'))
       .toMatchObject({ data: { turn: 2, reason: { kind: 'completed' } } })

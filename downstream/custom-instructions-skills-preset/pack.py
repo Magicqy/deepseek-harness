@@ -111,6 +111,40 @@ def shared_peers(plugins: dict[Path, bytes], runtime: str) -> dict[str, str]:
     return dict(sorted(peers.items()))
 
 
+def package_manifest(version: str, runtime: str, peers: dict[str, str]) -> dict:
+    """Use the reviewed DSH range for lockstep packages, not for third-party peers."""
+    compat = manifest(ROOT / "downstream/dsh-compat.json")
+    if runtime not in compat["tested"]:
+        raise ValueError(f"Review DSH {runtime} before packaging; see downstream/COMPATIBILITY.md")
+    dsh_range = compat["range"]
+
+    return {
+        "name": NAME,
+        "version": version,
+        "description": "Personal workspace instruction and skill loaders with a separate Standard-derived preset.",
+        "type": "module",
+        "license": "MIT",
+        "engines": {"dsh": dsh_range},
+        "exports": {
+            ".": "./lib/preset.js",
+            "./agent-instructions": "./lib/agent-instructions.js",
+            "./skill-filesystem": "./lib/skill-filesystem.js",
+            "./project-sources": "./lib/project-sources.js",
+            "./package.json": "./package.json",
+        },
+        "dsh": {"bundle": {"patch": "./cordis.patch.yml"}},
+        # Cordis, Schemastery and external libraries have independent patch releases.
+        "peerDependencies": {
+            name: dsh_range if name.startswith("@deepseek-ai/dsh-") else f"~{value}"
+            for name, value in peers.items()
+        },
+        # Desktop supplies these modules from its installation, outside the
+        # profile's pnpm dependency graph. Optional metadata avoids duplicate
+        # downloads; the loaders still require the host modules at runtime.
+        "peerDependenciesMeta": {name: {"optional": True} for name in peers},
+    }
+
+
 def make_bundle(version: str, output_dir: Path, host_node_modules: Path | None = None) -> Path:
     runtime = manifest(ROOT / "package.json")["version"]
     for owner in (INSTRUCTIONS, SKILLS, WEB):
@@ -122,27 +156,7 @@ def make_bundle(version: str, output_dir: Path, host_node_modules: Path | None =
     if host_node_modules is not None:
         runtime = manifest(host_node_modules / "@deepseek-ai/dsh/package.json")["version"]
         peers = {name: manifest(host_node_modules / name / "package.json")["version"] for name in peers}
-    package = {
-        "name": NAME,
-        "version": version,
-        "description": "Personal workspace instruction and skill loaders with a separate Standard-derived preset.",
-        "type": "module",
-        "license": "MIT",
-        "engines": {"dsh": runtime},
-        "exports": {
-            ".": "./lib/preset.js",
-            "./agent-instructions": "./lib/agent-instructions.js",
-            "./skill-filesystem": "./lib/skill-filesystem.js",
-            "./project-sources": "./lib/project-sources.js",
-            "./package.json": "./package.json",
-        },
-        "dsh": {"bundle": {"patch": "./cordis.patch.yml"}},
-        "peerDependencies": peers,
-        # Desktop supplies these modules from its installation, outside the
-        # profile's pnpm dependency graph. Optional metadata avoids duplicate
-        # downloads; the loaders still require the host modules at runtime.
-        "peerDependenciesMeta": {name: {"optional": True} for name in peers},
-    }
+    package = package_manifest(version, runtime, peers)
     files = {
         "package.json": (json.dumps(package, ensure_ascii=False, indent=2) + "\n").encode(),
         "cordis.patch.yml": (f"- insert:\n    - id: preset-{PRESET_ID}\n      name: {NAME}\n      config:\n        pluginOverrides: {{}}\n").encode(),
